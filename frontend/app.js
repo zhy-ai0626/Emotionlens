@@ -37,11 +37,13 @@
   /* Lens definitions — maps to backend config.LENS_DEFS */
   const LENS_DEFS = {
     m0: { title:'Live',               icon:'\u{1f4ca}', timer:false, durations:[] },
-    m1: { title:'Cafeteria Mood',     icon:'\u{1f37d}\u{fe0f}', timer:true,  durations:[30,60,180,600] },
+    m1: { title:'Dining Single',      icon:'\u{1f37d}\u{fe0f}', timer:true,  durations:[30,60,180,600] },
     m2: { title:'CODE RED',           icon:'\u{1f6a8}', timer:false, durations:[] },
     m3: { title:'Audience Reactions', icon:'\u{1f3ac}', timer:false, durations:[] },
     m4: { title:'Speech Coach',       icon:'\u{1f3a4}', timer:true,  durations:[10,30,60,180] },
     m5: { title:'Mimic Game',         icon:'\u{1f3ae}', timer:false, durations:[] },
+    m6: { title:'Dining Group',       icon:'\u{1f465}', timer:true,  durations:[30,60,180,600] },
+    m7: { title:'Model Compare',      icon:'\u{1f52c}', timer:false, durations:[] },
   };
 
   /* ═══════════════ DOM refs ═══════════════ */
@@ -107,6 +109,10 @@
   let pieChartL2 = null;
   let pieChartL3 = null;
   let lineChartL3 = null;
+  let pieChartM1 = null;
+  let lineChartM1 = null;
+  let pieChartM6 = null;
+  let barChartM6 = null;
 
   /* ═══════════════ Share hint ─────────────────── */
   function updateShareHint() {
@@ -260,6 +266,9 @@
     const ctx = $overlay.getContext('2d');
     ctx.clearRect(0, 0, frameW, frameH);
 
+    const isM6 = currentMode === 'm6';
+    const isM7 = currentMode === 'm7';
+
     // Backend bbox is in raw (non-mirrored) frame coords. The visible <video>
     // is CSS-mirrored, so we mirror bbox X here to land on the right face.
     for (const f of faces) {
@@ -276,21 +285,63 @@
       ctx.strokeRect(dx, y, w, h);
       ctx.setLineDash([]);
 
-      // Top label: stable person id + concise confidence state.
+      // ── m7 · focused face: stack the 3-model predictions above the bbox,
+      //    mirroring test_compare.py (HSE=green, best.pt=red, user*=cyan).
+      //    Skip the default single-emotion label for this face.
+      if (isM7 && isSel && latestModeOutput.status === 'active') {
+        const results = latestModeOutput.results || {};
+        const keys = latestModeOutput.compare_keys || [];
+        const shortName = {
+          general: 'HSE', best: 'best.pt',
+        };
+        const modelColor = {
+          general: '#3ce07c',      // green
+          best:    '#ff2828',      // red
+        };
+        const persColor = '#28c8f0';  // cyan for personalized_user*
+        let yCursor = y - 4;
+        // Reverse so keys[0] ends up on top after stacking upward
+        for (let i = keys.length - 1; i >= 0; i--) {
+          const k = keys[i];
+          const r = results[k];
+          if (!r) continue;
+          const c = modelColor[k] || persColor;
+          const short = shortName[k] || k;
+          const txt = `${short}: ${r.dominant} ${Math.round((r.conf || 0) * 100)}%`;
+          ctx.font = 'bold 15px Inter, sans-serif';
+          const tw = ctx.measureText(txt).width + 14;
+          const th = 20;
+          const tx = Math.max(0, Math.min(dx, frameW - tw));
+          const ty = Math.max(0, yCursor - th);
+          ctx.fillStyle = 'rgba(0,0,0,0.82)';
+          ctx.fillRect(tx, ty, tw, th);
+          ctx.fillStyle = c;
+          ctx.fillText(txt, tx + 7, ty + 15);
+          yCursor = ty - 2;
+        }
+        continue;   // skip default label — 3 model rows already replaced it
+      }
+
+      // Default single-emotion label
       const emoji = EMOJI_MAP[f.dominant] || '';
       const emotionLabel = f.dominant;
-      const labelFont = isSel ? 'bold 22px Inter, sans-serif' : 'bold 16px Inter, sans-serif';
-      const labelText = `#${f.track_id}  ${emoji} ${emotionLabel}  ${pct}%`;
-      ctx.font = labelFont;
+      // m6 shrinks non-selected labels so a crowd of 5+ faces doesn't dominate
+      const font = isSel
+        ? 'bold 22px Inter, sans-serif'
+        : (isM6 ? 'bold 12px Inter, sans-serif' : 'bold 16px Inter, sans-serif');
+      const labelText = isM6
+        ? `${emoji} ${emotionLabel}  ${pct}%`
+        : `#${f.track_id}  ${emoji} ${emotionLabel}  ${pct}%`;
+      ctx.font = font;
       const tw = ctx.measureText(labelText).width + 16;
-      const th = isSel ? 30 : 24;
+      const th = isSel ? 30 : (isM6 ? 18 : 24);
       const labelX = Math.max(0, Math.min(dx, frameW - tw));
       const labelY = Math.max(0, y - th);
       ctx.fillStyle = color;
       ctx.fillRect(labelX, labelY, tw, th);
       ctx.fillStyle = '#000';
-      ctx.fillText(labelText, labelX + 8, labelY + (isSel ? 21 : 17));
-
+      const textBaseline = isSel ? 21 : (isM6 ? 13 : 17);
+      ctx.fillText(labelText, labelX + 8, labelY + textBaseline);
     }
 
     // "Lost · 2.3s" indicator if selected face has temporarily vanished
@@ -558,9 +609,26 @@
   function sendControl(mode, action, duration) {
     wsSend({ type:'control', mode, action, duration: duration || undefined });
     if (!lensControlState[mode]) lensControlState[mode] = {};
-    lensControlState[mode].state = action === 'start' ? 'running'
-      : action === 'reset' ? 'idle' : lensControlState[mode].state;
+    if (action === 'start') lensControlState[mode].state = 'running';
+    else if (action === 'reset' || action === 'stop') lensControlState[mode].state = 'idle';
     if (duration) lensControlState[mode].duration = duration;
+  }
+
+  /* Auto-focus the largest bbox face when nothing is selected (m1 Start).  */
+  function autoFocusLargestFace() {
+    if (!latestFaces.length) return false;
+    const largest = latestFaces.reduce((best, f) => {
+      const bArea = best.bbox[2] * best.bbox[3];
+      const fArea = f.bbox[2]    * f.bbox[3];
+      return fArea > bArea ? f : best;
+    }, latestFaces[0]);
+    selectedTrackId = largest.track_id;
+    selectedLostSince = null;
+    lastSelectedFace = largest;
+    wsSend({ type: 'set_focus', track_id: largest.track_id });
+    updateSidebar();
+    drawOverlay(latestFaces);
+    return true;
   }
 
   /* ═══════════════ BUILD MODE PANELS ═══════════════ */
@@ -596,20 +664,54 @@
 
       case 'm1':
         bodyHTML = timerHTML + `
-          <div class="settle-card" id="settle-m1" style="display:none">
-            <div class="settle-ring-wrap">
-              <svg viewBox="0 0 80 80"><circle class="sat-ring-bg" cx="40" cy="40" r="33"/>
-                <circle class="sat-ring-fg" id="m1-ring" cx="40" cy="40" r="33" stroke-dasharray="207.345" stroke-dashoffset="207.345"/></svg>
-              <div class="sat-ring-val" id="m1-val">0%</div>
+          <div class="m1-controls-extra">
+            <button class="ctrl-btn ctrl-stop" id="m1-stop" style="display:none">Stop</button>
+            <span class="m1-focus-info" id="m1-focus-info">Auto-focus: largest face</span>
+          </div>
+          <div class="m1-pause-banner" id="m1-pause" style="display:none">
+            <span class="m1-pause-title">⏸ Session paused</span>
+            <span class="m1-pause-sub" id="m1-pause-sub">Waiting for Person to reappear…</span>
+          </div>
+          <div class="m1-live-block" id="m1-live-block">
+            <div class="m1-top-row">
+              <div class="m1-current-card">
+                <div class="m1-section-label">Current emotion</div>
+                <div class="m1-current">
+                  <span class="m1-cur-emoji" id="m1-cur-emoji">\u{1f610}</span>
+                  <div class="m1-cur-txt">
+                    <div class="m1-cur-name" id="m1-cur-name">Neutral</div>
+                    <div class="m1-cur-pct" id="m1-cur-pct">0%</div>
+                  </div>
+                </div>
+                <div class="m1-section-label m1-sat-label-row">Satisfaction (live)</div>
+                <div class="m1-sat-wrap">
+                  <svg viewBox="0 0 80 80" class="m1-sat-svg">
+                    <circle class="sat-ring-bg" cx="40" cy="40" r="33"/>
+                    <circle class="sat-ring-fg" id="m1-live-ring" cx="40" cy="40" r="33"
+                            stroke-dasharray="207.345" stroke-dashoffset="207.345"/>
+                  </svg>
+                  <div class="sat-ring-val" id="m1-live-val">0%</div>
+                </div>
+              </div>
+              <div class="m1-pie-card">
+                <div class="m1-section-label">Cumulative distribution</div>
+                <div class="m1-pie-wrap"><canvas id="pie-m1"></canvas></div>
+              </div>
             </div>
+            <div class="m1-chart-wrap"><canvas id="timeline-m1"></canvas></div>
+            <div class="timeline-legend" id="m1-legend"></div>
+          </div>
+
+          <div class="settle-card m1-settle" id="settle-m1" style="display:none">
+            <div class="m1-verdict-big" id="m1-verdict-big">—</div>
+            <div class="settle-main" id="m1-main"></div>
             <div class="settle-bars">
               <div class="sat-bar-row"><span class="sat-bar-label">POS</span><div class="sat-bar-track"><div class="sat-bar-fill pos" id="m1-pos" style="width:0%"></div></div><span id="m1-pos-v">0%</span></div>
               <div class="sat-bar-row"><span class="sat-bar-label">NEU</span><div class="sat-bar-track"><div class="sat-bar-fill neu" id="m1-neu" style="width:0%"></div></div><span id="m1-neu-v">0%</span></div>
               <div class="sat-bar-row"><span class="sat-bar-label">NEG</span><div class="sat-bar-track"><div class="sat-bar-fill neg" id="m1-neg" style="width:0%"></div></div><span id="m1-neg-v">0%</span></div>
             </div>
-            <div class="settle-main" id="m1-main"></div>
-            <div class="settle-verdict" id="m1-verdict"></div>
-            <div class="settle-dist" id="m1-dist"></div>
+            <div class="settle-samples" id="m1-samples"></div>
+            <button class="ctrl-btn ctrl-restart" id="m1-new-session">New Session</button>
           </div>`;
         break;
 
@@ -680,6 +782,72 @@
             </div>
           </div>`;
         break;
+
+      case 'm7':
+        bodyHTML = `
+          <div class="m7-controls">
+            <div class="m7-focus-info" id="m7-focus-info">Click a face to compare</div>
+            <label class="m7-personalized" for="m7-personalized-select">
+              <span class="m7-pers-label">Personalized</span>
+              <select id="m7-personalized-select" class="m7-model-select" disabled>
+                <option value="user1">Loading…</option>
+              </select>
+            </label>
+          </div>
+          <div class="m7-status" id="m7-status">Click a face on the video to start comparing.</div>
+          <div class="m7-matrix-wrap">
+            <table class="m7-matrix" id="m7-matrix">
+              <thead>
+                <tr>
+                  <th>Model</th>
+                  ${EMOTIONS.map(e => `<th title="${e}">${e.slice(0,4)}</th>`).join('')}
+                </tr>
+              </thead>
+              <tbody id="m7-matrix-body"></tbody>
+            </table>
+          </div>
+          <p class="m7-hint">Each row's top-1 emotion is highlighted with its color. No consensus metric — read the matrix directly.</p>`;
+        break;
+
+      case 'm6':
+        bodyHTML = timerHTML + `
+          <div class="m1-controls-extra">
+            <button class="ctrl-btn ctrl-stop" id="m6-stop" style="display:none">Stop</button>
+            <span class="m1-focus-info">Group view · every track_id votes once per bucket</span>
+          </div>
+          <div class="m6-live-block" id="m6-live-block">
+            <div class="m6-header">
+              <div class="m6-header-cell"><div class="m6-hc-label">People (confirmed)</div><div class="m6-hc-val" id="m6-people">0</div></div>
+              <div class="m6-header-cell"><div class="m6-hc-label">Bucket</div><div class="m6-hc-val" id="m6-bucket">2s</div></div>
+              <div class="m6-header-cell"><div class="m6-hc-label">Total votes</div><div class="m6-hc-val" id="m6-total">0</div></div>
+              <div class="m6-header-cell"><div class="m6-hc-label">Unique people</div><div class="m6-hc-val" id="m6-unique">0</div></div>
+            </div>
+            <div class="m6-chart-wrap"><canvas id="line-m6"></canvas></div>
+            <div class="timeline-legend" id="m6-legend"></div>
+            <div class="m6-bottom">
+              <div class="m6-pie-card">
+                <div class="m1-section-label">Cumulative distribution</div>
+                <div class="m1-pie-wrap"><canvas id="pie-m6"></canvas></div>
+              </div>
+              <div class="m6-counts-card">
+                <div class="m1-section-label">Cumulative counts</div>
+                <div class="m6-counts-list" id="m6-counts"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="settle-card m1-settle" id="settle-m6" style="display:none">
+            <div class="m1-verdict-big" id="m6-verdict-big">—</div>
+            <div class="settle-main" id="m6-main"></div>
+            <div class="settle-bars">
+              <div class="sat-bar-row"><span class="sat-bar-label">POS</span><div class="sat-bar-track"><div class="sat-bar-fill pos" id="m6-pos" style="width:0%"></div></div><span id="m6-pos-v">0%</span></div>
+              <div class="sat-bar-row"><span class="sat-bar-label">NEU</span><div class="sat-bar-track"><div class="sat-bar-fill neu" id="m6-neu" style="width:0%"></div></div><span id="m6-neu-v">0%</span></div>
+              <div class="sat-bar-row"><span class="sat-bar-label">NEG</span><div class="sat-bar-track"><div class="sat-bar-fill neg" id="m6-neg" style="width:0%"></div></div><span id="m6-neg-v">0%</span></div>
+            </div>
+            <div class="settle-samples" id="m6-samples"></div>
+            <button class="ctrl-btn ctrl-restart" id="m6-new-session">New Session</button>
+          </div>`;
+        break;
     }
 
     $modeContent.innerHTML = (timerHTML ? timerHTML + bodyHTML.replace(timerHTML, '') : bodyHTML);
@@ -706,11 +874,90 @@
     const startBtn = document.getElementById('ctrl-start');
     if (startBtn) {
       startBtn.addEventListener('click', () => {
+        // m1: auto-focus the largest face if the user didn't click one yet.
+        // Server locks focus_track_id at the moment 'start' fires; anyone
+        // entering the frame after this won't hijack the session.
+        if (currentMode === 'm1' && selectedTrackId === null) {
+          const ok = autoFocusLargestFace();
+          if (!ok) {
+            startBtn.classList.add('error');
+            startBtn.textContent = 'Wait for a face…';
+            setTimeout(() => {
+              startBtn.classList.remove('error');
+              startBtn.textContent = 'Start';
+            }, 1600);
+            return;
+          }
+        }
         const cs = lensControlState[currentMode] || {};
         const dur = cs.duration || (LENS_DEFS[currentMode]?.durations?.[0] || 30);
         sendControl(currentMode, 'start', dur);
         startBtn.textContent = 'Running...';
         startBtn.disabled = true;
+        if (currentMode === 'm1' || currentMode === 'm6') {
+          const stopBtn = document.getElementById(`${currentMode}-stop`);
+          if (stopBtn) stopBtn.style.display = '';
+        }
+      });
+    }
+
+    // m6 Stop → wipe UI & lens (Q8: Stop 立即清空回 idle)
+    const m6stop = document.getElementById('m6-stop');
+    if (m6stop) {
+      m6stop.addEventListener('click', () => {
+        sendControl('m6', 'stop');
+        if (pieChartM6) { pieChartM6.destroy(); pieChartM6 = null; }
+        if (barChartM6) { barChartM6.destroy(); barChartM6 = null; }
+        latestModeOutput = {};
+        lensControlState.m6 = lensControlState.m6 || {};
+        lensControlState.m6.state = 'idle';
+        buildModePanel();
+        updateModePanel();
+      });
+    }
+
+    // m6 New Session (done → idle)
+    const m6new = document.getElementById('m6-new-session');
+    if (m6new) {
+      m6new.addEventListener('click', () => {
+        sendControl('m6', 'reset');
+        if (pieChartM6) { pieChartM6.destroy(); pieChartM6 = null; }
+        if (barChartM6) { barChartM6.destroy(); barChartM6 = null; }
+        latestModeOutput = {};
+        lensControlState.m6 = lensControlState.m6 || {};
+        lensControlState.m6.state = 'idle';
+        buildModePanel();
+        updateModePanel();
+      });
+    }
+
+    // m1 Stop → wipe UI & lens (Q8: Stop 立即清空回 idle)
+    const m1stop = document.getElementById('m1-stop');
+    if (m1stop) {
+      m1stop.addEventListener('click', () => {
+        sendControl('m1', 'stop');
+        if (pieChartM1)  { pieChartM1.destroy();  pieChartM1  = null; }
+        if (lineChartM1) { lineChartM1.destroy(); lineChartM1 = null; }
+        latestModeOutput = {};
+        lensControlState.m1 = lensControlState.m1 || {};
+        lensControlState.m1.state = 'idle';
+        buildModePanel();
+        updateModePanel();
+      });
+    }
+
+    // m1 New Session (done → idle) — resets lens + rebuilds panel
+    const m1new = document.getElementById('m1-new-session');
+    if (m1new) {
+      m1new.addEventListener('click', () => {
+        sendControl('m1', 'reset');
+        if (pieChartM1)  { pieChartM1.destroy();  pieChartM1  = null; }
+        if (lineChartM1) { lineChartM1.destroy(); lineChartM1 = null; }
+        latestModeOutput = {};
+        lensControlState.m1 = lensControlState.m1 || {};
+        lensControlState.m1.state = 'idle';
+        buildModePanel();
+        updateModePanel();
       });
     }
 
@@ -758,6 +1005,10 @@
     if (pieChartL2) { pieChartL2.destroy(); pieChartL2 = null; }
     if (pieChartL3) { pieChartL3.destroy(); pieChartL3 = null; }
     if (lineChartL3) { lineChartL3.destroy(); lineChartL3 = null; }
+    if (pieChartM1) { pieChartM1.destroy(); pieChartM1 = null; }
+    if (lineChartM1) { lineChartM1.destroy(); lineChartM1 = null; }
+    if (pieChartM6) { pieChartM6.destroy(); pieChartM6 = null; }
+    if (barChartM6) { barChartM6.destroy(); barChartM6 = null; }
   }
 
   /* ═══════════════ CREATE / UPDATE PIE CHART ═══════════════ */
@@ -792,6 +1043,91 @@
     const data = EMOTIONS.map(e => distribution[e] || 0);
     chart.data.datasets[0].data = data;
     chart.update('none');
+  }
+
+  /* ─── M6 Line chart (bucket counts over time) ─── */
+  function ensureCountLineChart(canvasId, existingChart) {
+    const canvas = document.getElementById(canvasId);
+    if (!canvas) return null;
+    if (existingChart) return existingChart;
+    const ctx = canvas.getContext('2d');
+    const datasets = EMOTIONS.map(emo => ({
+      label: emo.slice(0, 4),
+      data: [],
+      borderColor: EMO_COLORS[emo],
+      backgroundColor: EMO_COLORS[emo] + '33',
+      borderWidth: 2,
+      pointRadius: 2,
+      tension: 0.3,
+      fill: false,
+    }));
+    return new Chart(ctx, {
+      type: 'line',
+      data: { labels: [], datasets },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        animation: { duration: 180 },
+        scales: {
+          x: {
+            title: { display: true, text: 'Bucket close (s)', color: '#000', font: { weight: 'bold' } },
+            ticks: { color: '#000', maxTicksLimit: 10 },
+            grid: { display: false },
+          },
+          y: {
+            title: { display: true, text: 'Votes', color: '#000', font: { weight: 'bold' } },
+            ticks: { color: '#000', stepSize: 1, precision: 0 },
+            grid: { color: '#ddd' },
+            beginAtZero: true,
+          },
+        },
+        plugins: { legend: { display: false }, tooltip: { mode: 'index' } },
+      },
+    });
+  }
+
+  /* ─── M6 Stacked bar chart (buckets over time) — kept for reference ─── */
+  function ensureStackedBarChart(canvasId, existingChart) {
+    const canvas = document.getElementById(canvasId);
+    if (!canvas) return null;
+    if (existingChart) return existingChart;
+    const ctx = canvas.getContext('2d');
+    const datasets = EMOTIONS.map(emo => ({
+      label: emo.slice(0, 4),
+      data: [],
+      backgroundColor: EMO_COLORS[emo],
+      borderColor: '#000',
+      borderWidth: 1,
+      stack: 'counts',
+    }));
+    return new Chart(ctx, {
+      type: 'bar',
+      data: { labels: [], datasets },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        animation: { duration: 180 },
+        scales: {
+          x: {
+            stacked: true,
+            title: { display: true, text: 'Bucket close (s)', color: '#000', font: { weight: 'bold' } },
+            ticks: { color: '#000', maxTicksLimit: 12 },
+            grid: { display: false },
+          },
+          y: {
+            stacked: true,
+            title: { display: true, text: 'Votes', color: '#000', font: { weight: 'bold' } },
+            ticks: { color: '#000', stepSize: 1, precision: 0 },
+            grid: { color: '#ddd' },
+            beginAtZero: true,
+          },
+        },
+        plugins: {
+          legend: { display: false },
+          tooltip: { mode: 'index' },
+        },
+      },
+    });
   }
 
   /* ─── L3 Timeline line chart ─── */
@@ -867,59 +1203,130 @@
     const o = latestModeOutput || {};
 
     switch (currentMode) {
-      /* ── M1: Cafeteria Mood ── */
+      /* ── M1: Dining Single ── */
       case 'm1': {
         const state = o.state || 'idle';
         const remaining = o.remaining || 0;
-        const timerEl = document.getElementById('timer-display');
-        const startBtn = document.getElementById('ctrl-start');
+        const timerEl   = document.getElementById('timer-display');
+        const startBtn  = document.getElementById('ctrl-start');
+        const stopBtn   = document.getElementById('m1-stop');
         const settleCard = document.getElementById('settle-m1');
+        const pauseBanner = document.getElementById('m1-pause');
+        const focusInfo = document.getElementById('m1-focus-info');
 
-        // Timer display
+        // Timer text
         if (timerEl) {
+          if (state === 'running') timerEl.textContent = formatTimer(remaining);
+          else if (state === 'done') timerEl.textContent = 'Done!';
+          else timerEl.textContent = '--:--';
+        }
+
+        // Start / Stop visibility
+        if (startBtn) {
           if (state === 'running') {
-            timerEl.textContent = formatTimer(remaining);
-          } else if (state === 'idle') {
-            timerEl.textContent = '--:--';
-          } else if (state === 'done') {
-            timerEl.textContent = 'Done!';
+            startBtn.style.display = 'none';
+          } else {
+            startBtn.style.display = '';
+            startBtn.textContent = 'Start';
+            startBtn.disabled = false;
+          }
+        }
+        if (stopBtn) stopBtn.style.display = state === 'running' ? '' : 'none';
+
+        // Focus target hint (idle/done: helpful; running: locked)
+        if (focusInfo) {
+          if (state === 'running') {
+            focusInfo.textContent = `Tracking Person #${selectedTrackId ?? '?'} · locked`;
+          } else if (selectedTrackId !== null) {
+            focusInfo.textContent = `Focus: Person #${selectedTrackId} · click another face to change`;
+          } else {
+            focusInfo.textContent = 'Auto-focus: largest face · click any face to override';
           }
         }
 
-        // Reset button state
-        if (startBtn && state !== 'running') {
-          startBtn.textContent = state === 'done' ? 'Retry' : 'Start';
-          startBtn.disabled = false;
+        // Pause banner (running only)
+        if (pauseBanner) {
+          if (state === 'running' && o.paused) {
+            pauseBanner.style.display = '';
+            const sub = document.getElementById('m1-pause-sub');
+            if (sub) {
+              const tid = selectedTrackId ?? '?';
+              const secs = (o.pause_seconds || 0).toFixed(1);
+              const timeout = o.focus_timeout || 10;
+              const remainSec = Math.max(0, timeout - (o.pause_seconds || 0)).toFixed(1);
+              sub.textContent = `Person #${tid} lost ${secs}s ago · session auto-ends in ${remainSec}s`;
+            }
+          } else {
+            pauseBanner.style.display = 'none';
+          }
         }
 
-        // Settlement card
+        // Current emotion (running/done); placeholder in idle
+        const emojiEl = document.getElementById('m1-cur-emoji');
+        const nameEl  = document.getElementById('m1-cur-name');
+        const pctEl   = document.getElementById('m1-cur-pct');
+        if (state !== 'idle') {
+          const curDom = o.current_dominant || 'neutral';
+          const curConf = Math.round((o.current_conf || 0) * 100);
+          if (emojiEl) emojiEl.textContent = EMOJI_MAP[curDom] || '\u{1f610}';
+          if (nameEl)  nameEl.textContent  = curDom.charAt(0).toUpperCase() + curDom.slice(1);
+          if (pctEl)   pctEl.textContent   = curConf + '%';
+        } else {
+          if (emojiEl) emojiEl.textContent = '\u{1f610}';
+          if (nameEl)  nameEl.textContent  = 'Idle';
+          if (pctEl)   pctEl.textContent   = '—';
+        }
+
+        // Live satisfaction ring
+        const liveSat = state !== 'idle' ? (o.live_satisfaction || 0) : 0;
+        const circ = 207.345;
+        const liveRing = document.getElementById('m1-live-ring');
+        const liveVal  = document.getElementById('m1-live-val');
+        if (liveRing) liveRing.style.strokeDashoffset = circ * (1 - liveSat / 100);
+        if (liveVal)  liveVal.textContent = liveSat + '%';
+
+        // Live pie (cumulative distribution)
+        pieChartM1 = ensurePieChart('pie-m1', pieChartM1);
+        updatePieChart(pieChartM1, o.live_distribution || {});
+
+        // Timeline line chart (7 emotions)
+        lineChartM1 = ensureTimelineChart('timeline-m1', lineChartM1);
+        if (lineChartM1) {
+          const timeline = o.timeline || [];
+          lineChartM1.data.labels = timeline.map(p => (p.t || 0).toFixed(1) + 's');
+          EMOTIONS.forEach((emo, idx) => {
+            lineChartM1.data.datasets[idx].data = timeline.map(p => (p.probs?.[emo] || 0) * 100);
+          });
+          if (lineChartM1.data.datasets[7]) lineChartM1.data.datasets[7].data = [];  // no markers
+          lineChartM1.update('none');
+        }
+
+        // Static legend chips
+        const legendEl = document.getElementById('m1-legend');
+        if (legendEl && !legendEl.dataset.built) {
+          legendEl.innerHTML = EMOTIONS.map(e =>
+            `<span class="legend-chip" style="background:${EMO_COLORS[e]}">${e.slice(0,4)}</span>`
+          ).join('');
+          legendEl.dataset.built = '1';
+        }
+
+        // Done → settle card
         if (state === 'done' && o.result && settleCard) {
           settleCard.style.display = '';
           const r = o.result;
-          const sat = (r.satisfaction || 0) / 100;
-          const circ = 207.345;
-          const ring = document.getElementById('m1-ring');
-          if (ring) ring.style.strokeDashoffset = circ * (1 - sat);
-          const valEl = document.getElementById('m1-val');
-          if (valEl) valEl.textContent = Math.round(r.satisfaction || 0) + '%';
-
+          const vEl = document.getElementById('m1-verdict-big');
+          if (vEl) vEl.textContent = r.verdict || '—';
           document.getElementById('m1-pos').style.width = Math.round((r.positive_ratio||0)*100) + '%';
           document.getElementById('m1-pos-v').textContent = Math.round((r.positive_ratio||0)*100) + '%';
           document.getElementById('m1-neu').style.width = Math.round((r.neutral_ratio||0)*100) + '%';
           document.getElementById('m1-neu-v').textContent = Math.round((r.neutral_ratio||0)*100) + '%';
           document.getElementById('m1-neg').style.width = Math.round((r.negative_ratio||0)*100) + '%';
           document.getElementById('m1-neg-v').textContent = Math.round((r.negative_ratio||0)*100) + '%';
-
           const mainEl = document.getElementById('m1-main');
-          if (mainEl) mainEl.innerHTML = `<span class="type-badge" data-type="${r.main_emotion||'neutral'}">${(r.main_emotion||'neutral').toUpperCase()}</span>`;
-          const verdictEl = document.getElementById('m1-verdict');
-          if (verdictEl) verdictEl.textContent = r.verdict || '';
-          const distEl = document.getElementById('m1-dist');
-          if (distEl && r.distribution) {
-            distEl.innerHTML = EMOTIONS.map(e =>
-              `<span class="dist-chip" style="background:${EMO_COLORS[e]}">${e.slice(0,4)} ${Math.round((r.distribution[e]||0)*100)}%</span>`
-            ).join('');
-          }
+          if (mainEl) mainEl.innerHTML =
+            `Main emotion <span class="type-badge" data-type="${r.main_emotion||'neutral'}">${(r.main_emotion||'neutral').toUpperCase()}</span> · Satisfaction ${r.satisfaction||0}%`;
+          const samplesEl = document.getElementById('m1-samples');
+          if (samplesEl) samplesEl.textContent = `${r.n_samples || 0} samples over ${((o.elapsed || 0)).toFixed(1)}s`;
         } else if (settleCard && state !== 'done') {
           settleCard.style.display = 'none';
         }
@@ -1050,6 +1457,184 @@
               </svg>`;
           }
         } else if (settleCard && state !== 'done' && state !== 'generating') {
+          settleCard.style.display = 'none';
+        }
+        break;
+      }
+
+      /* ── M7: Model Compare ── */
+      case 'm7': {
+        const status = o.status || 'no_focus';
+        const statusEl = document.getElementById('m7-status');
+        const bodyEl = document.getElementById('m7-matrix-body');
+        const focusInfoEl = document.getElementById('m7-focus-info');
+        const dropdown = document.getElementById('m7-personalized-select');
+
+        // Populate personalized dropdown once (user1..user6 from /models)
+        if (dropdown && !dropdown.dataset.built) {
+          dropdown.dataset.built = 'loading';
+          fetch('/models').then(r => r.json()).then(data => {
+            const users = (data.models || []).filter(m => /^user\d+$/.test(m.key));
+            if (!users.length) {
+              dropdown.innerHTML = '<option value="">No personalized models</option>';
+              return;
+            }
+            dropdown.innerHTML = users.map(m => {
+              const dis = m.available ? '' : ' disabled';
+              const tag = m.available ? '' : ' (missing)';
+              return `<option value="${m.key}"${dis}>${m.label}${tag}</option>`;
+            }).join('');
+            dropdown.value = 'user1';
+            dropdown.disabled = false;
+            dropdown.dataset.built = '1';
+            dropdown.addEventListener('change', () => {
+              if (dropdown.value) wsSend({ type: 'set_compare_personalized', key: dropdown.value });
+            });
+          }).catch(err => {
+            console.warn('m7 personalized fetch failed:', err);
+            dropdown.innerHTML = '<option value="user1">user1</option>';
+            dropdown.dataset.built = '1';
+          });
+        }
+
+        // Auto-focus single-face scenario (Q4a)
+        if (selectedTrackId === null && latestFaces.length === 1) {
+          autoFocusLargestFace();
+        }
+
+        if (status === 'no_focus') {
+          if (statusEl) {
+            statusEl.style.display = '';
+            statusEl.textContent = latestFaces.length > 1
+              ? 'Multiple faces — click one to start comparing.'
+              : 'Click a face on the video to start comparing.';
+          }
+          if (bodyEl) bodyEl.innerHTML = '';
+          if (focusInfoEl) focusInfoEl.textContent = 'No focus';
+          break;
+        }
+        if (status === 'focus_lost') {
+          if (statusEl) {
+            statusEl.style.display = '';
+            const lost = o.lost_seconds || 0;
+            const remain = Math.max(0, 5 - lost).toFixed(1);
+            statusEl.textContent = `Person #${o.focus_track_id} lost — waiting… clears in ${remain}s`;
+          }
+          if (focusInfoEl) focusInfoEl.textContent = `Person #${o.focus_track_id} (lost)`;
+          break;
+        }
+
+        // status === 'active'
+        if (statusEl) statusEl.style.display = 'none';
+        if (focusInfoEl) focusInfoEl.textContent = `Comparing Person #${o.focus_track_id}`;
+
+        const results = o.results || {};
+        const keys = o.compare_keys || [];
+        if (bodyEl) {
+          bodyEl.innerHTML = keys.map(k => {
+            const r = results[k];
+            if (!r) {
+              const empty = EMOTIONS.map(() => `<td class="m7-cell m7-empty">—</td>`).join('');
+              return `<tr><td class="m7-modelname m7-missing">${k} (unavailable)</td>${empty}</tr>`;
+            }
+            const modelLabel = (r.label || k).replace(/^(General · |Original \(|Personalized · )/, m => m);
+            const topEmotion = r.dominant;
+            const cells = EMOTIONS.map(e => {
+              const pct = Math.round((r.probs[e] || 0) * 100);
+              const isTop = e === topEmotion;
+              const color = EMO_COLORS[e] || '#ccc';
+              const style = isTop ? `background:${color}AA; font-weight:900;` : '';
+              const cls = 'm7-cell' + (isTop ? ' m7-cell-top' : '');
+              return `<td class="${cls}" style="${style}">${pct}%</td>`;
+            }).join('');
+            return `<tr><td class="m7-modelname">${modelLabel}</td>${cells}</tr>`;
+          }).join('');
+        }
+        break;
+      }
+
+      /* ── M6: Dining Group ── */
+      case 'm6': {
+        const state = o.state || 'idle';
+        const remaining = o.remaining || 0;
+        const timerEl  = document.getElementById('timer-display');
+        const startBtn = document.getElementById('ctrl-start');
+        const stopBtn  = document.getElementById('m6-stop');
+        const settleCard = document.getElementById('settle-m6');
+
+        // Timer
+        if (timerEl) {
+          if (state === 'running') timerEl.textContent = formatTimer(remaining);
+          else if (state === 'done') timerEl.textContent = 'Done!';
+          else timerEl.textContent = '--:--';
+        }
+        if (startBtn) {
+          if (state === 'running') { startBtn.style.display = 'none'; }
+          else { startBtn.style.display = ''; startBtn.textContent = 'Start'; startBtn.disabled = false; }
+        }
+        if (stopBtn) stopBtn.style.display = state === 'running' ? '' : 'none';
+
+        // Header cells
+        const peopleEl = document.getElementById('m6-people');
+        const bucketEl = document.getElementById('m6-bucket');
+        const totalEl  = document.getElementById('m6-total');
+        const uniqueEl = document.getElementById('m6-unique');
+        if (peopleEl) peopleEl.textContent = o.current_confirmed_people || 0;
+        if (bucketEl) bucketEl.textContent = (o.bucket_size || 2) + 's';
+        if (totalEl)  totalEl.textContent  = o.total_person_windows || 0;
+        if (uniqueEl) uniqueEl.textContent = o.unique_people || 0;
+
+        // Line chart — 7 emotion counts across bucket close times
+        barChartM6 = ensureCountLineChart('line-m6', barChartM6);
+        if (barChartM6) {
+          const timeline = o.timeline || [];
+          barChartM6.data.labels = timeline.map(p => (p.t || 0).toFixed(1) + 's');
+          EMOTIONS.forEach((emo, idx) => {
+            barChartM6.data.datasets[idx].data = timeline.map(p => p.counts?.[emo] || 0);
+          });
+          barChartM6.update('none');
+        }
+
+        // Legend (built once)
+        const legendM6 = document.getElementById('m6-legend');
+        if (legendM6 && !legendM6.dataset.built) {
+          legendM6.innerHTML = EMOTIONS.map(e =>
+            `<span class="legend-chip" style="background:${EMO_COLORS[e]}">${e.slice(0,4)}</span>`
+          ).join('');
+          legendM6.dataset.built = '1';
+        }
+
+        // Pie chart (cumulative)
+        pieChartM6 = ensurePieChart('pie-m6', pieChartM6);
+        updatePieChart(pieChartM6, o.live_distribution || {});
+
+        // Cumulative counts list
+        const countsEl = document.getElementById('m6-counts');
+        if (countsEl) {
+          const cc = o.cumulative_counts || {};
+          countsEl.innerHTML = EMOTIONS.map(e =>
+            `<div class="m6-count-row"><span class="m6-count-swatch" style="background:${EMO_COLORS[e]}"></span><span class="m6-count-label">${e}</span><span class="m6-count-val">${cc[e] || 0}</span></div>`
+          ).join('');
+        }
+
+        // Done → settle card
+        if (state === 'done' && o.result && settleCard) {
+          settleCard.style.display = '';
+          const r = o.result;
+          const vEl = document.getElementById('m6-verdict-big');
+          if (vEl) vEl.textContent = r.verdict || '—';
+          document.getElementById('m6-pos').style.width = Math.round((r.positive_ratio||0)*100) + '%';
+          document.getElementById('m6-pos-v').textContent = Math.round((r.positive_ratio||0)*100) + '%';
+          document.getElementById('m6-neu').style.width = Math.round((r.neutral_ratio||0)*100) + '%';
+          document.getElementById('m6-neu-v').textContent = Math.round((r.neutral_ratio||0)*100) + '%';
+          document.getElementById('m6-neg').style.width = Math.round((r.negative_ratio||0)*100) + '%';
+          document.getElementById('m6-neg-v').textContent = Math.round((r.negative_ratio||0)*100) + '%';
+          const mainEl = document.getElementById('m6-main');
+          if (mainEl) mainEl.innerHTML =
+            `Dominant <span class="type-badge" data-type="${r.dominant||'neutral'}">${(r.dominant||'neutral').toUpperCase()}</span> · Room satisfaction ${r.satisfaction||0}%`;
+          const samplesEl = document.getElementById('m6-samples');
+          if (samplesEl) samplesEl.textContent = `${r.total_person_windows || 0} person-windows · ${r.unique_people || 0} unique people`;
+        } else if (settleCard && state !== 'done') {
           settleCard.style.display = 'none';
         }
         break;

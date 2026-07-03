@@ -20,6 +20,7 @@ from backend.lenses.l2_code_red import CodeRedLens
 from backend.lenses.l3_audience import AudienceReactionsLens
 from backend.lenses.l4_speech import SpeechCoachLens
 from backend.lenses.l5_mimic import MimicGameLens
+from backend.lenses.l6_dining_group import DiningGroupLens
 
 # Resolve frontend directory relative to this file (not cwd)
 _FRONTEND_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "frontend"))
@@ -61,6 +62,7 @@ LENS_CLASSES = {
     "m3": AudienceReactionsLens,
     "m4": SpeechCoachLens,
     "m5": MimicGameLens,
+    "m6": DiningGroupLens,
 }
 
 
@@ -76,11 +78,16 @@ async def websocket_endpoint(websocket: WebSocket):
     current_mode = "m0"
     focus_track_id = None   # connection-level: which track the user has selected
 
+    # m7 · Model Compare — connection state (bypasses lens contract)
+    compare_personalized_key = "user1"
+    m7_state = {"emit_ts": 0.0, "focus_seen": 0.0, "mode_out": {"status": "no_focus"}}
+
     # Frame-drop queue
     frame_queue: asyncio.Queue = asyncio.Queue(maxsize=1)
 
     async def frame_processor():
         """Background task: consume latest frame, run engine + active lens, send results."""
+        nonlocal focus_track_id
         while True:
             ts, img, mode = await frame_queue.get()
             try:
@@ -90,11 +97,62 @@ async def websocket_endpoint(websocket: WebSocket):
                 # Feed all lenses so their buffers stay in sync.
                 # m4/m5 are single-subject lenses: filter to the focused track if set.
                 mode_out = {}
-                if mode in lenses:
+                lens = None
+                if mode == "m7":
+                    # m7 · Model Compare — bypasses the lens contract entirely.
+                    # No accumulation, throttled to 1s. When the focused track is
+                    # visible: run engine.compare_face on the current bbox.
+                    # When it disappears: keep the last payload for up to 5s, then
+                    # clear focus_track_id and prompt the client to reselect.
+                    focus = None
+                    if focus_track_id is not None:
+                        focus = next(
+                            (f for f in faces if f["track_id"] == focus_track_id),
+                            None,
+                        )
+                    if focus is not None:
+                        m7_state["focus_seen"] = ts
+                        if ts - m7_state["emit_ts"] >= 1.0:
+                            keys = ["general", "best", compare_personalized_key]
+                            m7_state["mode_out"] = {
+                                "status": "active",
+                                "results": engine.compare_face(img, focus["bbox"], keys),
+                                "focus_track_id": focus_track_id,
+                                "compare_keys": keys,
+                                "personalized_key": compare_personalized_key,
+                            }
+                            m7_state["emit_ts"] = ts
+                        mode_out = m7_state["mode_out"]
+                    else:
+                        if focus_track_id is None:
+                            mode_out = {"status": "no_focus"}
+                            m7_state["mode_out"] = mode_out
+                        elif ts - m7_state["focus_seen"] > 5.0:
+                            focus_track_id = None
+                            mode_out = {"status": "no_focus"}
+                            m7_state["mode_out"] = mode_out
+                        else:
+                            mode_out = {
+                                "status": "focus_lost",
+                                "focus_track_id": focus_track_id,
+                                "lost_seconds": round(ts - m7_state["focus_seen"], 1),
+                            }
+                            m7_state["mode_out"] = mode_out
+                elif mode in lenses:
                     lens = lenses[mode]
                     if mode in ("m4", "m5") and focus_track_id is not None:
                         filtered = [f for f in faces if f["track_id"] == focus_track_id]
                         lens.add_frame(ts, filtered if filtered else faces[:1])
+                    elif mode == "m1":
+                        # m1 Dining Single: focus is set by the client before Start
+                        # (auto-picks largest face if none clicked). Pass only the
+                        # matching track's frames; empty list signals focus lost →
+                        # lens pauses its timer (see l1_cafeteria._FOCUS_LOST_TIMEOUT).
+                        if focus_track_id is not None:
+                            filtered = [f for f in faces if f["track_id"] == focus_track_id]
+                            lens.add_frame(ts, filtered)
+                        else:
+                            lens.add_frame(ts, [])
                     else:
                         lens.add_frame(ts, faces)
                     mode_out = lens.get_output(ts)
@@ -103,6 +161,7 @@ async def websocket_endpoint(websocket: WebSocket):
                 # The flag prevents the per-frame poll from spawning duplicate
                 # LLM tasks before the first one writes _result.
                 if (mode == "m4"
+                        and lens is not None
                         and lens.state == "generating"
                         and lens._result is None
                         and not lens._finalize_started):
@@ -166,10 +225,19 @@ async def websocket_endpoint(websocket: WebSocket):
                 current_mode = data["mode"]
                 continue
 
-            # ── Focus a specific track (for m4/m5 + sidebar) ──
+            # ── Focus a specific track (for m1/m4/m5/m7 + sidebar) ──
             if data.get("type") == "set_focus":
                 tid = data.get("track_id")
                 focus_track_id = int(tid) if tid is not None else None
+                continue
+
+            # ── m7 · pick which Personalized model column shows (user1..user6) ──
+            if data.get("type") == "set_compare_personalized":
+                key = data.get("key", "user1")
+                if key in MODEL_REGISTRY:
+                    compare_personalized_key = key
+                    # Force next m7 tick to recompute immediately
+                    m7_state["emit_ts"] = 0.0
                 continue
 
             # ── Frame ──

@@ -71,11 +71,13 @@ MODEL_REGISTRY = {
 # ═══════════════════════════════════════════════════════════════
 LENS_DEFS = {
     "m0": {"title": "Live",                 "icon": "📊", "has_timer": False},
-    "m1": {"title": "Cafeteria Mood",       "icon": "🍽️", "has_timer": True,  "durations": [30, 60, 180, 600]},
+    "m1": {"title": "Dining Single",        "icon": "🍽️", "has_timer": True,  "durations": [30, 60, 180, 600]},
     "m2": {"title": "CODE RED",             "icon": "🚨", "has_timer": False},
     "m3": {"title": "Audience Reactions",   "icon": "🎬", "has_timer": False},
     "m4": {"title": "Speech Coach",         "icon": "🎤", "has_timer": True,  "durations": [10, 30, 60, 180]},
     "m5": {"title": "Mimic Game",           "icon": "🎮", "has_timer": False},
+    "m6": {"title": "Dining Group",         "icon": "👥", "has_timer": True,  "durations": [30, 60, 180, 600]},
+    "m7": {"title": "Model Compare",        "icon": "🔬", "has_timer": False},
 }
 
 # ═══════════════════════════════════════════════════════════════

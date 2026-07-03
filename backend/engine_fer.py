@@ -391,6 +391,46 @@ class EngineFER:
                 self._architectures[resolved_key] = architecture
         return label
 
+    @torch.no_grad()
+    def compare_face(self, frame_bgr, bbox, model_keys):
+        """Run multiple preloaded models on the SAME face crop for m7 · Model Compare.
+
+        bbox is (x, y, w, h) — same shape as the values stored in tracker output.
+        Returns {model_key: {"dominant", "conf", "probs", "label"}}; missing keys
+        are silently skipped. Tracker is not touched (does NOT call switch_model),
+        so this can run in parallel with another lens on the active model.
+        """
+        x, y, w, h = int(bbox[0]), int(bbox[1]), int(bbox[2]), int(bbox[3])
+        H, W = frame_bgr.shape[:2]
+        x = max(0, x); y = max(0, y)
+        w = min(W - x, w); h = min(H - y, h)
+        if w < MIN_CROP_PX or h < MIN_CROP_PX:
+            return {}
+        face_bgr = frame_bgr[y:y+h, x:x+w]
+        if face_bgr.size == 0:
+            return {}
+
+        results = {}
+        tensor_cache = None
+        for k in model_keys:
+            if k not in self._loaded:
+                continue
+            arch = self._architectures.get(k)
+            if arch == "hsemotion_b2_7":
+                probs = _predict_hsemotion(self._loaded[k], face_bgr)
+            else:
+                if tensor_cache is None:
+                    tensor_cache = preprocess_face(face_bgr, self.img_size)
+                probs = predict_batch(self._loaded[k], tensor_cache, self.device)[0]
+            dom_idx = int(np.argmax(probs))
+            results[k] = {
+                "dominant": EMO[dom_idx],
+                "conf": float(probs[dom_idx]),
+                "probs": {EMO[i]: float(probs[i]) for i in range(len(EMO))},
+                "label": self._labels.get(k, k),
+            }
+        return results
+
     def process_frame(self, frame, mode='m0', mode_state=None):
         """Detect faces with MTCNN, classify emotions, return per-face results.
         Crop is padded by 20px on all sides to match the training pipeline
