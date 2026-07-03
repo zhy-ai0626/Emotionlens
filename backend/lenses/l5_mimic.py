@@ -32,18 +32,18 @@ class MimicGameLens(BaseLens):
 
     def _pick_new_target(self, now: float):
         """Pick a random target emotion (not neutral, not same as current)."""
+        # Stop before overshooting: last displayed round == L5_TOTAL_ROUNDS.
+        if self._round >= L5_TOTAL_ROUNDS or self.elapsed >= L5_TOTAL_TIME:
+            self._game_over = True
+            self.state = "done"
+            return
+
         candidates = [e for e in EMO_CLASSES if e not in ("neutral", self._target)]
         if not candidates:
             candidates = [e for e in EMO_CLASSES if e != "neutral"]
         self._target = random.choice(candidates)
         self._target_ts = now
         self._round += 1
-
-        # Check game-over conditions
-        if self._round > L5_TOTAL_ROUNDS:
-            self._game_over = True
-        if self.elapsed >= L5_TOTAL_TIME:
-            self._game_over = True
 
     def get_output(self, ts: float) -> dict:
         now = time.time()
@@ -93,6 +93,7 @@ class MimicGameLens(BaseLens):
         # Check total-time game over
         if self.elapsed >= L5_TOTAL_TIME:
             self._game_over = True
+            self.state = "done"
 
         return {
             "target": self._target,

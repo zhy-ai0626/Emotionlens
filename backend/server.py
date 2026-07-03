@@ -113,7 +113,7 @@ async def websocket_endpoint(websocket: WebSocket):
                     if focus is not None:
                         m7_state["focus_seen"] = ts
                         if ts - m7_state["emit_ts"] >= 1.0:
-                            keys = ["general", "best", compare_personalized_key]
+                            keys = ["best", compare_personalized_key]
                             m7_state["mode_out"] = {
                                 "status": "active",
                                 "results": engine.compare_face(img, focus["bbox"], keys),
@@ -141,8 +141,11 @@ async def websocket_endpoint(websocket: WebSocket):
                 elif mode in lenses:
                     lens = lenses[mode]
                     if mode in ("m4", "m5") and focus_track_id is not None:
+                        # Focused-subject lens: if the tracked person is missing
+                        # this frame, feed an empty list rather than substituting
+                        # a bystander. Prevents silent data contamination.
                         filtered = [f for f in faces if f["track_id"] == focus_track_id]
-                        lens.add_frame(ts, filtered if filtered else faces[:1])
+                        lens.add_frame(ts, filtered)
                     elif mode == "m1":
                         # m1 Dining Single: focus is set by the client before Start
                         # (auto-picks largest face if none clicked). Pass only the

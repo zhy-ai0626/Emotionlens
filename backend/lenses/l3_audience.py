@@ -17,7 +17,7 @@ class AudienceReactionsLens(BaseLens):
         self._last_dominant = None
         self._debounce_counter = 0
         self._debounce_candidate = None
-        self._start_clock = 0.0
+        self._start_clock = time.time()
         self._last_snapshot_t = 0.0  # throttle timeline snapshots
 
     def _on_reset(self):

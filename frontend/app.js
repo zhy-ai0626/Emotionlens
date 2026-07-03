@@ -6,7 +6,9 @@
   'use strict';
 
   /* ─── Constants ─── */
-  const WS_URL      = `ws://${location.hostname || 'localhost'}:8000/ws`;
+  const WS_PROTO    = location.protocol === 'https:' ? 'wss' : 'ws';
+  const WS_HOST     = location.host || `${location.hostname || 'localhost'}:8000`;
+  const WS_URL      = `${WS_PROTO}://${WS_HOST}/ws`;
   const CAPTURE_W   = 640;
   const CAPTURE_H   = 480;
   const JPEG_Q      = 0.6;
@@ -37,12 +39,12 @@
   /* Lens definitions — maps to backend config.LENS_DEFS */
   const LENS_DEFS = {
     m0: { title:'Live',               icon:'\u{1f4ca}', timer:false, durations:[] },
-    m1: { title:'Dining Single',      icon:'\u{1f37d}\u{fe0f}', timer:true,  durations:[30,60,180,600] },
+    m1: { title:'Dining Single',      icon:'\u{1f37d}\u{fe0f}', timer:true,  durations:[] },
     m2: { title:'CODE RED',           icon:'\u{1f6a8}', timer:false, durations:[] },
     m3: { title:'Audience Reactions', icon:'\u{1f3ac}', timer:false, durations:[] },
     m4: { title:'Speech Coach',       icon:'\u{1f3a4}', timer:true,  durations:[10,30,60,180] },
     m5: { title:'Mimic Game',         icon:'\u{1f3ae}', timer:false, durations:[] },
-    m6: { title:'Dining Group',       icon:'\u{1f465}', timer:true,  durations:[30,60,180,600] },
+    m6: { title:'Dining Group',       icon:'\u{1f465}', timer:true,  durations:[] },
     m7: { title:'Model Compare',      icon:'\u{1f52c}', timer:false, durations:[] },
   };
 
@@ -291,14 +293,10 @@
       if (isM7 && isSel && latestModeOutput.status === 'active') {
         const results = latestModeOutput.results || {};
         const keys = latestModeOutput.compare_keys || [];
-        const shortName = {
-          general: 'HSE', best: 'best.pt',
-        };
-        const modelColor = {
-          general: '#3ce07c',      // green
-          best:    '#ff2828',      // red
-        };
-        const persColor = '#28c8f0';  // cyan for personalized_user*
+        // HSE 已从 web app 移除；只剩 best (红) + personalized user* (青)
+        const shortName = { best: 'best.pt' };
+        const modelColor = { best: '#ff2828' };  // red
+        const persColor = '#28c8f0';             // cyan for personalized_user*
         let yCursor = y - 4;
         // Reverse so keys[0] ends up on top after stacking upward
         for (let i = keys.length - 1; i >= 0; i--) {
@@ -454,8 +452,12 @@
 
   /* ─── Handle result ─── */
   function handleResult(msg) {
+    frameCount++;   // real backend inference rate
     latestFaces = msg.faces || [];
-    latestModeOutput = msg.mode_output || {};
+    // Drop mode-specific payload from an older mode that arrived after a switch.
+    if (msg.mode === currentMode) {
+      latestModeOutput = msg.mode_output || {};
+    }
     if (msg.frame_width)  frameW = msg.frame_width;
     if (msg.frame_height) frameH = msg.frame_height;
     drawOverlay(latestFaces);
@@ -490,6 +492,24 @@
 
     updateSidebar();
     updateModePanel();
+    updateModelPickerLock();
+  }
+
+  /* Lock model picker while a timed session is running — switching model
+     calls engine.switch_model which resets FaceTracker (engine_fer.py:352)
+     and would kill the focused track mid-session. */
+  function updateModelPickerLock() {
+    if (!$modelSelect) return;
+    const state = (latestModeOutput && latestModeOutput.state) || 'idle';
+    const running = (currentMode === 'm1' || currentMode === 'm6') && state === 'running';
+    const pending = $modelSelect.dataset.pending === '1';
+    if (running) {
+      $modelSelect.disabled = true;
+      $modelSelect.title = 'Model locked during a running session';
+    } else if (!pending) {
+      $modelSelect.disabled = false;
+      $modelSelect.title = '';
+    }
   }
 
   /* ═══════════════ SIDEBAR ═══════════════ */
@@ -638,17 +658,19 @@
     const durations = def.durations || [];
     const cs = lensControlState[currentMode] || { state:'idle', duration:durations[0]||0 };
 
-    // ── Timer controls (shared by L1, L4) ──
+    // ── Timer controls (shared by L1, L4, L6) ──
     let timerHTML = '';
-    if (hasTimer && durations.length) {
-      const pills = durations.map(d => {
-        const label = d >= 60 ? (d/60)+'m' : d+'s';
-        const sel = cs.duration === d ? ' selected' : '';
-        return `<button class="dur-pill${sel}" data-dur="${d}">${label}</button>`;
-      }).join('');
+    if (hasTimer) {
+      const pillsHTML = durations.length
+        ? `<div class="dur-pills">${durations.map(d => {
+            const label = d >= 60 ? (d/60)+'m' : d+'s';
+            const sel = cs.duration === d ? ' selected' : '';
+            return `<button class="dur-pill${sel}" data-dur="${d}">${label}</button>`;
+          }).join('')}</div>`
+        : '';
       timerHTML = `
         <div class="timer-ctrl">
-          <div class="dur-pills">${pills}</div>
+          ${pillsHTML}
           <div class="timer-main">
             <span class="timer-big" id="timer-display">--:--</span>
             <button class="ctrl-btn ctrl-start" id="ctrl-start">Start</button>
@@ -777,7 +799,7 @@
             <div class="game-over-card" id="m5-gameover" style="display:none">
               <h3>Game Over</h3>
               <p>Final Score: <strong id="m5-final">0</strong></p>
-              <p>Best Streak: <strong id="m5-best">x0</strong></p>
+              <p>Best Score: <strong id="m5-best">0</strong></p>
               <button class="ctrl-btn ctrl-start" id="m5-replay">Play Again</button>
             </div>
           </div>`;
@@ -890,7 +912,9 @@
           }
         }
         const cs = lensControlState[currentMode] || {};
-        const dur = cs.duration || (LENS_DEFS[currentMode]?.durations?.[0] || 30);
+        const durations = LENS_DEFS[currentMode]?.durations || [];
+        // durations empty → manual Start/Stop mode (M1/M6). Pass 0 so no timer auto-end fires.
+        const dur = durations.length ? (cs.duration || durations[0]) : 0;
         sendControl(currentMode, 'start', dur);
         startBtn.textContent = 'Running...';
         startBtn.disabled = true;
@@ -901,18 +925,12 @@
       });
     }
 
-    // m6 Stop → wipe UI & lens (Q8: Stop 立即清空回 idle)
+    // m6 Stop → backend finalizes (state → done). Charts and settle card
+    // update via the normal result-message path; don't wipe here.
     const m6stop = document.getElementById('m6-stop');
     if (m6stop) {
       m6stop.addEventListener('click', () => {
         sendControl('m6', 'stop');
-        if (pieChartM6) { pieChartM6.destroy(); pieChartM6 = null; }
-        if (barChartM6) { barChartM6.destroy(); barChartM6 = null; }
-        latestModeOutput = {};
-        lensControlState.m6 = lensControlState.m6 || {};
-        lensControlState.m6.state = 'idle';
-        buildModePanel();
-        updateModePanel();
       });
     }
 
@@ -931,18 +949,12 @@
       });
     }
 
-    // m1 Stop → wipe UI & lens (Q8: Stop 立即清空回 idle)
+    // m1 Stop → backend finalizes (state → done). Charts and settle card
+    // update via the normal result-message path; don't wipe here.
     const m1stop = document.getElementById('m1-stop');
     if (m1stop) {
       m1stop.addEventListener('click', () => {
         sendControl('m1', 'stop');
-        if (pieChartM1)  { pieChartM1.destroy();  pieChartM1  = null; }
-        if (lineChartM1) { lineChartM1.destroy(); lineChartM1 = null; }
-        latestModeOutput = {};
-        lensControlState.m1 = lensControlState.m1 || {};
-        lensControlState.m1.state = 'idle';
-        buildModePanel();
-        updateModePanel();
       });
     }
 
@@ -1086,50 +1098,6 @@
     });
   }
 
-  /* ─── M6 Stacked bar chart (buckets over time) — kept for reference ─── */
-  function ensureStackedBarChart(canvasId, existingChart) {
-    const canvas = document.getElementById(canvasId);
-    if (!canvas) return null;
-    if (existingChart) return existingChart;
-    const ctx = canvas.getContext('2d');
-    const datasets = EMOTIONS.map(emo => ({
-      label: emo.slice(0, 4),
-      data: [],
-      backgroundColor: EMO_COLORS[emo],
-      borderColor: '#000',
-      borderWidth: 1,
-      stack: 'counts',
-    }));
-    return new Chart(ctx, {
-      type: 'bar',
-      data: { labels: [], datasets },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        animation: { duration: 180 },
-        scales: {
-          x: {
-            stacked: true,
-            title: { display: true, text: 'Bucket close (s)', color: '#000', font: { weight: 'bold' } },
-            ticks: { color: '#000', maxTicksLimit: 12 },
-            grid: { display: false },
-          },
-          y: {
-            stacked: true,
-            title: { display: true, text: 'Votes', color: '#000', font: { weight: 'bold' } },
-            ticks: { color: '#000', stepSize: 1, precision: 0 },
-            grid: { color: '#ddd' },
-            beginAtZero: true,
-          },
-        },
-        plugins: {
-          legend: { display: false },
-          tooltip: { mode: 'index' },
-        },
-      },
-    });
-  }
-
   /* ─── L3 Timeline line chart ─── */
   function ensureTimelineChart(canvasId, existingChart) {
     const canvas = document.getElementById(canvasId);
@@ -1206,7 +1174,7 @@
       /* ── M1: Dining Single ── */
       case 'm1': {
         const state = o.state || 'idle';
-        const remaining = o.remaining || 0;
+        const elapsed = o.elapsed || 0;
         const timerEl   = document.getElementById('timer-display');
         const startBtn  = document.getElementById('ctrl-start');
         const stopBtn   = document.getElementById('m1-stop');
@@ -1214,9 +1182,9 @@
         const pauseBanner = document.getElementById('m1-pause');
         const focusInfo = document.getElementById('m1-focus-info');
 
-        // Timer text
+        // Timer text — stopwatch (user controls Start/Stop, no countdown)
         if (timerEl) {
-          if (state === 'running') timerEl.textContent = formatTimer(remaining);
+          if (state === 'running') timerEl.textContent = formatTimer(elapsed);
           else if (state === 'done') timerEl.textContent = 'Done!';
           else timerEl.textContent = '--:--';
         }
@@ -1484,7 +1452,9 @@
               const tag = m.available ? '' : ' (missing)';
               return `<option value="${m.key}"${dis}>${m.label}${tag}</option>`;
             }).join('');
-            dropdown.value = 'user1';
+            // Sync to server state — server may already hold user3 from a prior
+            // m7 visit; hard-coding user1 here would silently misrepresent it.
+            dropdown.value = o.personalized_key || 'user1';
             dropdown.disabled = false;
             dropdown.dataset.built = '1';
             dropdown.addEventListener('change', () => {
@@ -1495,6 +1465,10 @@
             dropdown.innerHTML = '<option value="user1">user1</option>';
             dropdown.dataset.built = '1';
           });
+        } else if (dropdown && dropdown.dataset.built === '1' && o.personalized_key
+                   && dropdown.value !== o.personalized_key) {
+          // Server state moved (e.g. reconnection) — passively resync.
+          dropdown.value = o.personalized_key;
         }
 
         // Auto-focus single-face scenario (Q4a)
@@ -1503,6 +1477,13 @@
         }
 
         if (status === 'no_focus') {
+          // Server cleared focus (5s timeout). Drop our stale selectedTrackId
+          // so autoFocusLargestFace can re-arm when a face reappears.
+          if (selectedTrackId !== null) {
+            selectedTrackId = null;
+            selectedLostSince = null;
+            lastSelectedFace = null;
+          }
           if (statusEl) {
             statusEl.style.display = '';
             statusEl.textContent = latestFaces.length > 1
@@ -1556,15 +1537,15 @@
       /* ── M6: Dining Group ── */
       case 'm6': {
         const state = o.state || 'idle';
-        const remaining = o.remaining || 0;
+        const elapsed = o.elapsed || 0;
         const timerEl  = document.getElementById('timer-display');
         const startBtn = document.getElementById('ctrl-start');
         const stopBtn  = document.getElementById('m6-stop');
         const settleCard = document.getElementById('settle-m6');
 
-        // Timer
+        // Timer — stopwatch (user controls Start/Stop, no countdown)
         if (timerEl) {
-          if (state === 'running') timerEl.textContent = formatTimer(remaining);
+          if (state === 'running') timerEl.textContent = formatTimer(elapsed);
           else if (state === 'done') timerEl.textContent = 'Done!';
           else timerEl.textContent = '--:--';
         }
@@ -1669,7 +1650,7 @@
         if (gameOver && goCard) {
           goCard.style.display = '';
           document.getElementById('m5-final').textContent = score;
-          document.getElementById('m5-best').textContent = 'x' + best;
+          document.getElementById('m5-best').textContent = best;
           // Show replay button
           const replay = document.getElementById('m5-replay');
           if (replay) replay.style.display = '';
@@ -1690,7 +1671,7 @@
   /* ═══════════════ 60fps RENDER LOOP ═══════════════ */
   function renderLoop(time) {
     requestAnimationFrame(renderLoop);
-    frameCount++;
+    // frameCount is incremented in handleResult() for real backend FPS.
     if (time - lastFpsTime >= 1000) {
       displayFps = frameCount; frameCount = 0; lastFpsTime = time;
       $fpsBadge.textContent = displayFps + ' FPS';

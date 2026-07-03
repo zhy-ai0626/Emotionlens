@@ -61,17 +61,29 @@ class DiningGroupLens(BaseLens):
         self._reset_state()
 
     def _bucket_size(self) -> float:
-        return self._BUCKET_MAP.get(self.duration, 2.0)
+        # Session is unbounded (user controls Start/Stop), so bucket is fixed
+        # at the finest granularity we support.
+        return 1.0
+
+    def handle_control(self, action: str, duration: int | None = None):
+        # Stop = finalize session with a verdict (not wipe back to idle).
+        # User picks the session length manually now.
+        if action == "stop" and self.state == "running":
+            elapsed_now = time.time() - self.start_ts
+            self._close_current_bucket(elapsed_now)
+            self._result = self._make_result()
+            self.state = "done"
+            return
+        super().handle_control(action, duration)
 
     def _close_current_bucket(self, close_elapsed: float):
-        counts = {e: 0 for e in EMO_CLASSES}
+        # Accumulate this bucket into the cumulative counters.
         for tid, data in self._current_bucket.items():
             if data["n"] < self._MIN_FRAMES:
                 continue
             mean_probs = data["probs_sum"] / data["n"]
             dom_idx = int(np.argmax(mean_probs))
             dom = EMO_CLASSES[dom_idx]
-            counts[dom] += 1
             self._cum_counts[dom] += 1
             v = 0.0
             for i, e in enumerate(EMO_CLASSES):
@@ -79,14 +91,17 @@ class DiningGroupLens(BaseLens):
             self._cum_v += v
             self._cum_person_windows += 1
             self._unique_track_ids.add(tid)
-        total = sum(counts.values())
-        if total > 0:                       # Q10: empty buckets are dropped
-            self._timeline.append({
-                "t": round(close_elapsed, 2),
-                "counts": counts,
-                "total": total,
-            })
-            self._current_dominant = max(counts, key=counts.get)
+        # Always emit a bucket point so the timeline x-axis is uniform and
+        # each emotion line stays flat through gaps ("没变就是平的").
+        cum_snapshot = dict(self._cum_counts)
+        cum_total = sum(cum_snapshot.values())
+        self._timeline.append({
+            "t": round(close_elapsed, 2),
+            "counts": cum_snapshot,       # cumulative — same key the frontend reads
+            "total": cum_total,
+        })
+        if cum_total > 0:
+            self._current_dominant = max(cum_snapshot, key=cum_snapshot.get)
         self._current_bucket = {}
 
     def add_frame(self, ts: float, faces: list):
@@ -160,13 +175,8 @@ class DiningGroupLens(BaseLens):
         }
 
     def get_output(self, ts: float) -> dict:
-        # Timer auto-end: close pending bucket first, then finalize
-        if self.state == "running" and self.remaining <= 0:
-            elapsed_now = time.time() - self.start_ts
-            self._close_current_bucket(elapsed_now)
-            self.state = "done"
-            self._result = self._make_result()
-
+        # Manual mode: no timer auto-end; session ends when handle_control("stop")
+        # fires or the connection resets.
         total_cum = sum(self._cum_counts.values()) or 1
         live_dist = {e: round(c / total_cum, 4) for e, c in self._cum_counts.items()}
 

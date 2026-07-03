@@ -30,10 +30,10 @@ EMA_GAMMA  = 0.6         # temporal smoothing weight for face tracker
 # ═══════════════════════════════════════════════════════════════
 # 1.5 Model backend (switch via env var EMO_MODEL or runtime API)
 # ═══════════════════════════════════════════════════════════════
-#   general      — HSEmotion (default)
-#   distilled    — best_distilled.pt (distilled ResNet18)
+#   best         — best.pt (default; our own ResNet18)
 #   user1..user6 — personalized fine-tuned models
-MODEL_BACKEND = os.getenv("EMO_MODEL", "general")
+# HSEmotion 已从 web app 移除（demo 时不解释了）；仍保留在 test_compare.py。
+MODEL_BACKEND = os.getenv("EMO_MODEL", "best")
 
 _FINAL_OUTPUTS = os.path.abspath(
     os.path.join(os.path.dirname(__file__), "..", "final_outputs")
@@ -48,15 +48,7 @@ def _resnet18_entry(filename, label):
     }
 
 MODEL_REGISTRY = {
-    # General (default) — HSEmotion EfficientNet-B2, AffectNet pre-trained.
-    # SOTA public baseline.
-    "general": {
-        "architecture": "hsemotion_b2_7",
-        "path": os.path.expanduser("~/.hsemotion/enet_b2_7.pt"),
-        "state_key": None,
-        "label": "General · HSEmotion (SOTA)",
-    },
-    # Our own ResNet18 trained on FER+/RAF-DB/self.
+    # Our own ResNet18 trained on FER+/RAF-DB/self — default.
     "best":    _resnet18_entry("best.pt", "Original (best.pt)"),
     "user1":   _resnet18_entry("personalized_user1.pt", "Personalized · user1"),
     "user2":   _resnet18_entry("personalized_user2.pt", "Personalized · user2"),
@@ -65,6 +57,7 @@ MODEL_REGISTRY = {
     "user5":   _resnet18_entry("personalized_user5.pt", "Personalized · user5"),
     "user6":   _resnet18_entry("personalized_user6.pt", "Personalized · user6"),
 }
+# HSEmotion (enet_b2_7) 保留 test_compare.py 独立使用；不进 web app registry。
 
 # ═══════════════════════════════════════════════════════════════
 # 2. Lens registry  (id → {title, icon, has_timer, durations})

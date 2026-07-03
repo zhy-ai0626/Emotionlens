@@ -68,6 +68,15 @@ class CafeteriaMoodLens(BaseLens):
     def _on_reset(self):
         self._reset_state()
 
+    def handle_control(self, action: str, duration: int | None = None):
+        # Manual-only session: Stop = finalize with a verdict, not wipe.
+        # User picks the session length; the timer no longer auto-ends.
+        if action == "stop" and self.state == "running":
+            self._result = self._make_result()
+            self.state = "done"
+            return
+        super().handle_control(action, duration)
+
     # ── Timing overrides (pause-aware) ────────────────────────
     def _snapshot_interval(self) -> float:
         return 2.0 if self.duration >= 600 else 1.0
@@ -178,12 +187,8 @@ class CafeteriaMoodLens(BaseLens):
                 self.state = "done"
                 self._result = self._make_result()
 
-        # Timer expiry → done (only if not currently paused)
-        if (self.state == "running"
-                and self._focus_lost_since is None
-                and self.remaining <= 0):
-            self.state = "done"
-            self._result = self._make_result()
+        # Manual mode: no timer auto-end; user calls Stop to finalize.
+        # Focus-loss timeout above still applies as a safety net.
 
         # Live satisfaction from cumulative valence (Q7 · live = cumulative)
         live_sat = 0

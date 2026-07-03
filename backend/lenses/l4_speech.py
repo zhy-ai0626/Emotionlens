@@ -96,8 +96,9 @@ class SpeechCoachLens(BaseLens):
 
     async def finalize(self):
         """Called after timer expires: compute metrics, call LLM, cache result."""
+        import asyncio
         metrics = self._compute_metrics()
         from backend.advice import gen_advice
-        advice, source = gen_advice(metrics)
+        advice, source = await asyncio.to_thread(gen_advice, metrics)
         self._result = {**metrics, "advice": advice, "advice_source": source}
         self.state = "done"
