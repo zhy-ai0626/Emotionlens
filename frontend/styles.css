@@ -1078,8 +1078,11 @@ body[data-active-mode="m6"] .dominant-card,
 body[data-active-mode="m6"] .bars-card { display: none; }
 body[data-active-mode="m6"] .analysis-heading { display: none; }
 
-.m6-capture-status {
+.m6-snapshot-btn {
   margin-left: auto;
+  background: var(--cyan);
+}
+.m6-capture-status {
   color: var(--text-dim);
   font-size: .68rem;
   font-weight: 800;
@@ -1188,7 +1191,8 @@ body[data-active-mode="m6"] .analysis-heading { display: none; }
   .dashboard { gap: 14px; padding: 12px; }
   .camera-card__header, .camera-card__footer { padding-inline: 10px; }
   .share-hint { max-width: 55%; }
-  .m6-capture-status { width: 100%; margin-left: 0; }
+  .m6-snapshot-btn { margin-left: 0; }
+  .m6-capture-status { width: 100%; }
   .lens-title { font-size: 1.45rem; }
   .glass-card { padding: 12px; }
   .dominant-display { grid-template-columns: auto minmax(0, 1fr) auto; gap: 9px; padding-left: 9px; }

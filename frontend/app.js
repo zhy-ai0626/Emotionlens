@@ -895,7 +895,8 @@
           <div class="m1-controls-extra">
             <button class="ctrl-btn ctrl-stop" id="m6-stop" style="display:none">Stop</button>
             <span class="m1-focus-info">Group view · every track_id votes once per bucket</span>
-            <span class="m6-capture-status" id="m6-capture-status">📷 Auto screenshot on Stop</span>
+            <button class="ctrl-btn m6-snapshot-btn" id="m6-snapshot" type="button">📷 Screenshot</button>
+            <span class="m6-capture-status" id="m6-capture-status" aria-live="polite"></span>
           </div>
           <div class="m6-live-block" id="m6-live-block">
             <div class="m6-header">
@@ -990,9 +991,13 @@
     const m6stop = document.getElementById('m6-stop');
     if (m6stop) {
       m6stop.addEventListener('click', () => {
-        captureDiningGroupSnapshot();
         sendControl('m6', 'stop');
       });
+    }
+
+    const m6snapshot = document.getElementById('m6-snapshot');
+    if (m6snapshot) {
+      m6snapshot.addEventListener('click', captureDiningGroupSnapshot);
     }
 
     // m6 New Session (done → idle)
