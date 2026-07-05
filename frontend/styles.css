@@ -1073,7 +1073,18 @@ body[data-active-mode="m2"] .bars-card,
 body[data-active-mode="m3"] .bars-card,
 body[data-active-mode="m4"] .bars-card,
 body[data-active-mode="m5"] .bars-card,
-body[data-active-mode="m5"] .dominant-card { display: none; }
+body[data-active-mode="m5"] .dominant-card,
+body[data-active-mode="m6"] .dominant-card,
+body[data-active-mode="m6"] .bars-card { display: none; }
+body[data-active-mode="m6"] .analysis-heading { display: none; }
+
+.m6-capture-status {
+  margin-left: auto;
+  color: var(--text-dim);
+  font-size: .68rem;
+  font-weight: 800;
+  white-space: nowrap;
+}
 
 /* Give analysis-heavy lenses more room and keep their right rail level with
    the 4:3 camera card. Dining layouts retain the denser, video-first split. */
@@ -1111,6 +1122,44 @@ body[data-active-mode="m5"] .dominant-card { display: none; }
   body[data-active-mode="m5"] .mimic-panel {
     justify-content: center;
   }
+
+  /* Dining Group uses the full right rail for its own charts. */
+  body[data-active-mode="m6"] .dashboard {
+    align-content: start;
+  }
+  body[data-active-mode="m6"] .sidebar {
+    align-self: stretch;
+  }
+  body[data-active-mode="m6"] .mode-panel {
+    min-height: 0;
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+  }
+  body[data-active-mode="m6"] .mode-content {
+    min-height: 0;
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+  }
+  body[data-active-mode="m6"] .m6-live-block {
+    min-height: 0;
+    flex: 1 1 auto;
+  }
+  body[data-active-mode="m6"] .m6-chart-wrap {
+    min-height: 260px;
+    height: auto;
+    flex: 1.2 1 260px;
+  }
+  body[data-active-mode="m6"] .m6-bottom {
+    min-height: 250px;
+    flex: 1 1 250px;
+  }
+  body[data-active-mode="m6"] .m6-pie-card .m1-pie-wrap {
+    min-height: 210px;
+    height: auto;
+    flex: 1 1 auto;
+  }
 }
 
 @media (max-width: 960px) {
@@ -1139,6 +1188,7 @@ body[data-active-mode="m5"] .dominant-card { display: none; }
   .dashboard { gap: 14px; padding: 12px; }
   .camera-card__header, .camera-card__footer { padding-inline: 10px; }
   .share-hint { max-width: 55%; }
+  .m6-capture-status { width: 100%; margin-left: 0; }
   .lens-title { font-size: 1.45rem; }
   .glass-card { padding: 12px; }
   .dominant-display { grid-template-columns: auto minmax(0, 1fr) auto; gap: 9px; padding-left: 9px; }

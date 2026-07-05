@@ -286,6 +286,43 @@
     wsSend({ type:'frame', ts: Date.now()/1000, data: dataUrl });
   }
 
+  function captureDiningGroupSnapshot() {
+    const status = document.getElementById('m6-capture-status');
+    const width = frameW || $video.videoWidth || CAPTURE_W;
+    const height = frameH || $video.videoHeight || CAPTURE_H;
+    if ($video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !$video.videoWidth) {
+      if (status) status.textContent = '📷 Screenshot unavailable';
+      return false;
+    }
+
+    const shot = document.createElement('canvas');
+    shot.width = width;
+    shot.height = height;
+    const ctx = shot.getContext('2d');
+
+    // Match the mirrored on-screen video, then composite the already-mirrored
+    // detection overlay so the saved PNG looks exactly like the live feed.
+    ctx.save();
+    ctx.translate(width, 0);
+    ctx.scale(-1, 1);
+    ctx.drawImage($video, 0, 0, width, height);
+    ctx.restore();
+    if ($overlay.width && $overlay.height) {
+      ctx.drawImage($overlay, 0, 0, width, height);
+    }
+
+    const timestamp = new Date().toISOString()
+      .replace(/[:.]/g, '-')
+      .replace('T', '_')
+      .replace('Z', '');
+    const link = document.createElement('a');
+    link.download = `emotionlens-dining-group_${timestamp}.png`;
+    link.href = shot.toDataURL('image/png');
+    link.click();
+    if (status) status.textContent = '✅ Screenshot saved';
+    return true;
+  }
+
   /* ═══════════════ OVERLAY DRAWING ═══════════════ */
   function drawOverlay(faces) {
     if (!$overlay || !frameW || !frameH) return;
@@ -858,6 +895,7 @@
           <div class="m1-controls-extra">
             <button class="ctrl-btn ctrl-stop" id="m6-stop" style="display:none">Stop</button>
             <span class="m1-focus-info">Group view · every track_id votes once per bucket</span>
+            <span class="m6-capture-status" id="m6-capture-status">📷 Auto screenshot on Stop</span>
           </div>
           <div class="m6-live-block" id="m6-live-block">
             <div class="m6-header">
@@ -952,6 +990,7 @@
     const m6stop = document.getElementById('m6-stop');
     if (m6stop) {
       m6stop.addEventListener('click', () => {
+        captureDiningGroupSnapshot();
         sendControl('m6', 'stop');
       });
     }
