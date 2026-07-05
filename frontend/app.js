@@ -1148,12 +1148,12 @@
         animation: { duration: 180 },
         scales: {
           x: {
-            title: { display: true, text: 'Bucket close (s)', color: '#000', font: { weight: 'bold' } },
+            title: { display: true, text: 'Time (s)', color: '#000', font: { weight: 'bold' } },
             ticks: { color: '#000', maxTicksLimit: 10 },
             grid: { display: false },
           },
           y: {
-            title: { display: true, text: 'Votes', color: '#000', font: { weight: 'bold' } },
+            title: { display: true, text: 'Occurrences', color: '#000', font: { weight: 'bold' } },
             ticks: { color: '#000', stepSize: 1, precision: 0 },
             grid: { color: '#ddd' },
             beginAtZero: true,
@@ -1415,25 +1415,13 @@
         pieChartL3 = ensurePieChart('pie-l3', pieChartL3);
         updatePieChart(pieChartL3, o.distribution);
 
-        // ── Timeline line chart ──
-        lineChartL3 = ensureTimelineChart('timeline-l3', lineChartL3);
+        // ── Occurrences line chart (same shape as m6 — dominant votes over time) ──
+        lineChartL3 = ensureCountLineChart('timeline-l3', lineChartL3);
         if (lineChartL3 && timeline.length > 0) {
-          // Update labels (x = time)
           lineChartL3.data.labels = timeline.map(p => p.t.toFixed(1) + 's');
-          // Update each emotion's dataset
           EMOTIONS.forEach((emo, idx) => {
-            lineChartL3.data.datasets[idx].data = timeline.map(p => (p.probs[emo] || 0) * 100);
+            lineChartL3.data.datasets[idx].data = timeline.map(p => p.counts?.[emo] || 0);
           });
-
-          // Add marker annotations as vertical lines at dominant-switch times
-          // (Simple approach: use scatter dataset for markers)
-          if (markers.length > 0) {
-            const markerDataset = lineChartL3.data.datasets[7]; // marker dataset
-            if (markerDataset) {
-              markerDataset.data = markers.map(m => ({ x: m.t.toFixed(1)+'s', y: 100 }));
-            }
-          }
-
           lineChartL3.update('none');
         }
 
