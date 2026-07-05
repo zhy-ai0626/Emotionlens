@@ -96,16 +96,13 @@ def _print_urls(local_port: int, lan_ip: str | None, public_url: str | None):
     if lan_ip:
         lan = f"  LAN:     http://{lan_ip}:{local_port}"
         lines.append(f"│{lan:<55}│")
-        lines.append(f"│{'  (LAN 用户需先在浏览器添加摄像头白名单)':<55}│")
 
     lines.append("│" + " " * 55 + "│")
     if public_url:
         pub = f"  Public:  {public_url}"
         lines.append(f"│{pub:<55}│")
-        share = "  👆 把这个链接发给任何人即可！"
-        lines.append(f"│{share:<55}│")
     else:
-        no_pub = "  Public:  (未启动 — cloudflared 未安装/启动失败)"
+        no_pub = "  Public:  (tunnel not started)"
         lines.append(f"│{no_pub:<55}│")
 
     lines.append("└" + "─" * 55 + "┘")

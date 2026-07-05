@@ -92,7 +92,7 @@ async def websocket_endpoint(websocket: WebSocket):
             ts, img, mode = await frame_queue.get()
             try:
                 h, w = img.shape[:2]
-                faces = engine.process_frame(img)
+                faces = engine.process_frame(img, mode)
 
                 # Feed all lenses so their buffers stay in sync.
                 # m4/m5 are single-subject lenses: filter to the focused track if set.

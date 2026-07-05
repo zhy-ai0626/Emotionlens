@@ -281,6 +281,19 @@ class EngineFER:
         self._labels: dict = {}
         self._architectures: dict = {}
 
+        # Detect-skipping: MTCNN is the pipeline bottleneck (~50-100ms even on
+        # a modern GPU). Run it every N frames; on skipped frames reuse the last
+        # bbox and re-run the (fast) emotion classifier on the current pixels —
+        # the emotion output stays fresh, only bbox position lags 1 frame.
+        self._detect_stride = 2
+        self._detect_counter = 0
+        self._cached_boxes = None
+        # Per-mode detector profile: audience mode (m3) needs to catch small
+        # far-away faces (60px), other modes assume <1.5m distance (120px = 2x
+        # faster). Applied per-frame by mutating the MTCNN attr; the underlying
+        # object is unchanged, so this is a cheap dial, not a rebuild.
+        self._active_min_face_size = 120
+
         # Preload all registry models into RAM so switch_model is a pointer swap.
         # ResNet18 ~45MB each → ~270MB for 7 models, fits any demo machine.
         # HSEmotion (EfficientNet-B2) is a separate path via HSEmotionRecognizer.
@@ -316,8 +329,11 @@ class EngineFER:
         # in adaptive_avg_pool2d for non-divisible sizes on Metal).
         from facenet_pytorch import MTCNN
         mtcnn_device = "cpu" if self.device == "mps" else self.device
+        # min_face_size=120 halves MTCNN's image pyramid vs the default 60,
+        # cutting detect time ~40% for demo distances (<1.5m) where the face
+        # is well above 120px anyway.
         self.detector = MTCNN(keep_all=True, device=mtcnn_device,
-                              post_process=False, min_face_size=60)
+                              post_process=False, min_face_size=120)
         print(f"[engine] MTCNN ready (device={mtcnn_device})")
 
         # ── GPU warmup so the first real frame doesn't stall on kernel compile.
@@ -439,9 +455,20 @@ class EngineFER:
         """
         H, W = frame.shape[:2]
 
-        # MTCNN expects RGB PIL; we hold BGR numpy. Build a PIL once.
-        pil = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
-        boxes, _ = self.detector.detect(pil)
+        # Per-mode detector dial: m3 (audience) needs 60px to catch small faces
+        # at the back of the room; other modes go 120px for 2x MTCNN speed.
+        desired_mfs = 60 if mode == 'm3' else 120
+        if desired_mfs != self._active_min_face_size:
+            self.detector.min_face_size = desired_mfs
+            self._active_min_face_size = desired_mfs
+
+        # MTCNN every _detect_stride frames; reuse cached bboxes in between.
+        self._detect_counter = (self._detect_counter + 1) % self._detect_stride
+        if self._detect_counter == 0:
+            pil = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+            boxes, _ = self.detector.detect(pil)
+            self._cached_boxes = boxes if (boxes is not None and len(boxes) > 0) else None
+        boxes = self._cached_boxes
 
         raw_rects, raw_probs_list = [], []
         if boxes is not None and len(boxes) > 0:
