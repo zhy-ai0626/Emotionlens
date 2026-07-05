@@ -1075,6 +1075,44 @@ body[data-active-mode="m4"] .bars-card,
 body[data-active-mode="m5"] .bars-card,
 body[data-active-mode="m5"] .dominant-card { display: none; }
 
+/* Give analysis-heavy lenses more room and keep their right rail level with
+   the 4:3 camera card. Dining layouts retain the denser, video-first split. */
+@media (min-width: 961px) {
+  body:not([data-active-mode="m1"]):not([data-active-mode="m6"]) .dashboard {
+    grid-template-columns: minmax(0, 1.35fr) minmax(420px, 1fr);
+    align-content: start;
+  }
+  body:not([data-active-mode="m1"]):not([data-active-mode="m6"]) .sidebar {
+    align-self: stretch;
+  }
+  body:not([data-active-mode="m1"]):not([data-active-mode="m6"]) .mode-panel {
+    min-height: 0;
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+  }
+  body:not([data-active-mode="m1"]):not([data-active-mode="m6"]) .mode-content {
+    min-height: 0;
+    flex: 1 1 auto;
+  }
+  body[data-active-mode="m3"] .mode-content {
+    display: flex;
+    flex-direction: column;
+  }
+  body[data-active-mode="m3"] .timeline-chart-wrap {
+    min-height: 220px;
+    height: auto;
+    flex: 1 1 auto;
+  }
+  body[data-active-mode="m5"] .mode-content,
+  body[data-active-mode="m5"] .mimic-panel {
+    height: 100%;
+  }
+  body[data-active-mode="m5"] .mimic-panel {
+    justify-content: center;
+  }
+}
+
 @media (max-width: 960px) {
   :root { --nav-h: 54px; }
   .dashboard {
