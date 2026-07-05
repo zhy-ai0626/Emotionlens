@@ -294,18 +294,18 @@ button { color: inherit; }
 /* Main layout */
 .dashboard {
   width: min(1500px, 100%);
-  height: calc(100vh - var(--header-h) - var(--nav-h));
+  min-height: calc(100vh - var(--header-h) - var(--nav-h));
   display: grid;
   grid-template-columns: minmax(0, 1.65fr) minmax(340px, .9fr);
+  align-items: start;
   gap: 18px;
   margin: 0 auto;
   padding: 18px 24px 24px;
 }
 .camera-section, .sidebar { min-width: 0; min-height: 0; }
-.sidebar { overflow-y: auto; }
+.sidebar { display: flex; flex-direction: column; }
 .camera-section { display: flex; }
 .camera-card {
-  min-height: 480px;
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -343,8 +343,8 @@ button { color: inherit; }
 }
 .camera-wrapper {
   position: relative;
-  min-height: 0;
-  flex: 1;
+  width: 100%;
+  aspect-ratio: 4 / 3;
   display: flex;
   align-items: center;
   justify-content: center;

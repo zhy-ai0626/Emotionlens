@@ -12,10 +12,9 @@
   const CAPTURE_W   = 640;
   const CAPTURE_H   = 480;
   const JPEG_Q      = 0.6;
-  const SEND_INTERVAL = 100;   // ~10 fps
+  const MAX_INFLIGHT = 2;      // backpressure: cap frames awaiting a result
+  const FALLBACK_INTERVAL = 16;// used when requestVideoFrameCallback unavailable
   const LERP_RATE   = 0.35;
-  const LOW_CONFIDENCE_PCT = 45;
-  const TENTATIVE_CONFIDENCE_PCT = 65;
 
   // Order MUST match backend EMO_CLASSES (config.py).
   // datasets[7] marker index in m3 timeline chart relies on length === 7.
@@ -58,6 +57,7 @@
   const $overlay      = document.getElementById('overlay');
   const $captureCanvas= document.getElementById('capture-canvas');
   const $placeholder  = document.getElementById('cam-placeholder');
+  const $camWrapper   = document.getElementById('camera-wrapper');
   const $faceCount    = document.getElementById('face-count');
   const $lensTitle    = document.getElementById('lens-title');
   const $contextLabel = document.getElementById('context-label');
@@ -87,6 +87,8 @@
   let frameCount = 0;
   let lastFpsTime = performance.now();
   let displayFps = 0;
+  let inflight = 0;
+  let lastResultTime = performance.now();
 
   // Sidebar animation targets
   let animatedProbs = {};
@@ -240,9 +242,25 @@
       cameraReady = true;
       $placeholder.classList.add('hidden');
       const settings = stream.getVideoTracks()[0].getSettings();
-      $camRes.textContent = `${settings.width||CAPTURE_W}×${settings.height||CAPTURE_H}`;
+      const vw = settings.width || CAPTURE_W;
+      const vh = settings.height || CAPTURE_H;
+      $camRes.textContent = `${vw}×${vh}`;
+      // Match wrapper to the actual camera aspect so the video fills it with
+      // no black bars and overlay bbox coords stay perfectly aligned.
+      if ($camWrapper) $camWrapper.style.aspectRatio = `${vw} / ${vh}`;
       setTimeout(() => $loading.classList.add('hidden'), 600);
-      setInterval(sendFrame, SEND_INTERVAL);
+      // Prefer per-video-frame callback so we run at the camera's native rate
+      // (30/60 FPS) instead of a fixed poll. Fallback to a 16ms interval on
+      // browsers without rVFC.
+      if ('requestVideoFrameCallback' in HTMLVideoElement.prototype) {
+        const loop = () => {
+          sendFrame();
+          $video.requestVideoFrameCallback(loop);
+        };
+        $video.requestVideoFrameCallback(loop);
+      } else {
+        setInterval(sendFrame, FALLBACK_INTERVAL);
+      }
     } catch (err) {
       console.error('Camera error:', err);
       $placeholder.querySelector('p').textContent = `Camera error: ${err.message}`;
@@ -252,11 +270,19 @@
 
   function sendFrame() {
     if (!cameraReady || !connected || ws.readyState !== WebSocket.OPEN) return;
+    // Backpressure with leak-recovery: if backend dropped frames silently
+    // (e.g. per-frame exception), inflight can drift up. Reset after 1s of
+    // silence so we don't wedge the pipeline.
+    if (inflight >= MAX_INFLIGHT) {
+      if (performance.now() - lastResultTime > 1000) inflight = 0;
+      else return;
+    }
     $captureCanvas.width  = CAPTURE_W;
     $captureCanvas.height = CAPTURE_H;
     const ctx = $captureCanvas.getContext('2d');
     ctx.drawImage($video, 0, 0, CAPTURE_W, CAPTURE_H);
     const dataUrl = $captureCanvas.toDataURL('image/jpeg', JPEG_Q);
+    inflight++;
     wsSend({ type:'frame', ts: Date.now()/1000, data: dataUrl });
   }
 
@@ -277,15 +303,12 @@
       const [x, y, w, h] = f.bbox;
       const dx = frameW - x - w;
       const pct = Math.round((f.probs?.[f.dominant] || f.conf || 0) * 100);
-      const isLow = pct < LOW_CONFIDENCE_PCT;
-      const color = isLow ? '#A8A878' : (EMO_COLORS[f.dominant] || '#fff');
+      const color = EMO_COLORS[f.dominant] || '#fff';
       const isSel = (f.track_id === selectedTrackId);
 
       ctx.lineWidth = isSel ? 4 : 2;
       ctx.strokeStyle = color;
-      ctx.setLineDash(isLow ? [8, 5] : []);
       ctx.strokeRect(dx, y, w, h);
-      ctx.setLineDash([]);
 
       // ── m7 · focused face: stack the 3-model predictions above the bbox,
       //    mirroring test_compare.py (HSE=green, best.pt=red, user*=cyan).
@@ -327,9 +350,7 @@
       const font = isSel
         ? 'bold 22px Inter, sans-serif'
         : (isM6 ? 'bold 12px Inter, sans-serif' : 'bold 16px Inter, sans-serif');
-      const labelText = isM6
-        ? `${emoji} ${emotionLabel}  ${pct}%`
-        : `#${f.track_id}  ${emoji} ${emotionLabel}  ${pct}%`;
+      const labelText = `${emoji} ${emotionLabel}  ${pct}%`;
       ctx.font = font;
       const tw = ctx.measureText(labelText).width + 16;
       const th = isSel ? 30 : (isM6 ? 18 : 24);
@@ -404,12 +425,15 @@
     ws = new WebSocket(WS_URL);
     ws.onopen = () => {
       connected = true;
+      inflight = 0;
+      lastResultTime = performance.now();
       $connBadge.classList.add('connected');
       $connLabel.textContent = 'Connected';
       wsSend({ type:'set_mode', mode: currentMode });
     };
     ws.onclose = () => {
       connected = false;
+      inflight = 0;
       $connBadge.classList.remove('connected');
       $connLabel.textContent = 'Disconnected';
       setTimeout(connectWS, 2000);
@@ -453,6 +477,8 @@
   /* ─── Handle result ─── */
   function handleResult(msg) {
     frameCount++;   // real backend inference rate
+    inflight = Math.max(0, inflight - 1);
+    lastResultTime = performance.now();
     latestFaces = msg.faces || [];
     // Drop mode-specific payload from an older mode that arrived after a switch.
     if (msg.mode === currentMode) {
@@ -561,11 +587,9 @@
     const probs = face?.probs || {};
     const dominant = face?.dominant || 'neutral';
     const pct = face ? Math.round((probs[dominant] || face.conf || 0) * 100) : 0;
-    const isLow = !!face && pct < LOW_CONFIDENCE_PCT;
-    const isTentative = !!face && pct >= LOW_CONFIDENCE_PCT && pct < TENTATIVE_CONFIDENCE_PCT;
 
     if ($contextLabel) {
-      $contextLabel.textContent = isGroup ? 'Group overview' : `Person #${face.track_id}`;
+      $contextLabel.textContent = isGroup ? 'Group overview' : `Person ${face.track_id}`;
     }
     if ($dominantLabel) {
       $dominantLabel.textContent = isGroup ? 'GROUP MOOD' : 'SELECTED PERSON';
@@ -579,8 +603,7 @@
     if ($clearFocus) $clearFocus.hidden = isGroup;
     const dominantCard = document.querySelector('.dominant-card');
     if (dominantCard) {
-      dominantCard.classList.toggle('confidence-low', isLow);
-      dominantCard.classList.toggle('confidence-medium', isTentative);
+      dominantCard.classList.remove('confidence-low', 'confidence-medium');
     }
 
     EMOTIONS.forEach(emo => {
@@ -598,11 +621,10 @@
     }
     // Bind sidebar border color to current emotion (color-coded selection cue)
     if ($dominantDisplay) {
-      $dominantDisplay.style.borderColor = isLow ? '#A8A878' : (EMO_COLORS[dominant] || '#000');
+      $dominantDisplay.style.borderColor = EMO_COLORS[dominant] || '#000';
     }
     $dominantName.textContent = !face ? 'No faces' : dominant;
-    $dominantBadge.textContent = !face ? 'WAITING' : isLow ? 'LOW CONFIDENCE'
-      : isTentative ? 'TENTATIVE' : (TYPE_NAMES[dominant] || dominant.toUpperCase());
+    $dominantBadge.textContent = !face ? 'WAITING' : (TYPE_NAMES[dominant] || dominant.toUpperCase());
     $dominantBadge.dataset.type = dominant;
     $dominantPct.textContent = pct + '%';
 
@@ -1204,9 +1226,9 @@
         // Focus target hint (idle/done: helpful; running: locked)
         if (focusInfo) {
           if (state === 'running') {
-            focusInfo.textContent = `Tracking Person #${selectedTrackId ?? '?'} · locked`;
+            focusInfo.textContent = `Tracking Person ${selectedTrackId ?? '?'} · locked`;
           } else if (selectedTrackId !== null) {
-            focusInfo.textContent = `Focus: Person #${selectedTrackId} · click another face to change`;
+            focusInfo.textContent = `Focus: Person ${selectedTrackId} · click another face to change`;
           } else {
             focusInfo.textContent = 'Auto-focus: largest face · click any face to override';
           }
@@ -1222,7 +1244,7 @@
               const secs = (o.pause_seconds || 0).toFixed(1);
               const timeout = o.focus_timeout || 10;
               const remainSec = Math.max(0, timeout - (o.pause_seconds || 0)).toFixed(1);
-              sub.textContent = `Person #${tid} lost ${secs}s ago · session auto-ends in ${remainSec}s`;
+              sub.textContent = `Person ${tid} lost ${secs}s ago · session auto-ends in ${remainSec}s`;
             }
           } else {
             pauseBanner.style.display = 'none';
@@ -1499,15 +1521,15 @@
             statusEl.style.display = '';
             const lost = o.lost_seconds || 0;
             const remain = Math.max(0, 5 - lost).toFixed(1);
-            statusEl.textContent = `Person #${o.focus_track_id} lost — waiting… clears in ${remain}s`;
+            statusEl.textContent = `Person ${o.focus_track_id} lost — waiting… clears in ${remain}s`;
           }
-          if (focusInfoEl) focusInfoEl.textContent = `Person #${o.focus_track_id} (lost)`;
+          if (focusInfoEl) focusInfoEl.textContent = `Person ${o.focus_track_id} (lost)`;
           break;
         }
 
         // status === 'active'
         if (statusEl) statusEl.style.display = 'none';
-        if (focusInfoEl) focusInfoEl.textContent = `Comparing Person #${o.focus_track_id}`;
+        if (focusInfoEl) focusInfoEl.textContent = `Comparing Person ${o.focus_track_id}`;
 
         const results = o.results || {};
         const keys = o.compare_keys || [];
