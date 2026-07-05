@@ -293,7 +293,7 @@ button { color: inherit; }
 
 /* Main layout */
 .dashboard {
-  width: min(1500px, 100%);
+  width: 100%;
   min-height: calc(100vh - var(--header-h) - var(--nav-h));
   display: grid;
   grid-template-columns: minmax(0, 1.65fr) minmax(340px, .9fr);
