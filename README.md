@@ -120,3 +120,7 @@ Emotionlens/
 - Datasets: [FER+](https://github.com/microsoft/FERPlus), [RAF-DB](http://www.whdeng.cn/raf/model1.html)
 - Face detection: [facenet-pytorch](https://github.com/timesler/facenet-pytorch)
 - Comparison model: [HSEmotion](https://github.com/av-savchenko/hsemotion)
+
+## License
+
+The code is released under the MIT License, see [LICENSE](LICENSE). The training datasets keep their own terms — RAF-DB, for example, is for non-commercial research only — so check them before reusing the model weights in `final_outputs/`.

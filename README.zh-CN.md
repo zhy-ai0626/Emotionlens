@@ -120,3 +120,7 @@ Emotionlens/
 - 数据集：[FER+](https://github.com/microsoft/FERPlus)、[RAF-DB](http://www.whdeng.cn/raf/model1.html)
 - 人脸检测：[facenet-pytorch](https://github.com/timesler/facenet-pytorch)
 - 对比模型：[HSEmotion](https://github.com/av-savchenko/hsemotion)
+
+## 许可证
+
+代码采用 MIT 许可证，见 [LICENSE](LICENSE)。训练数据集有各自的使用条款（例如 RAF-DB 仅限非商业研究），复用 `final_outputs/` 中的模型权重前请先确认。
