@@ -10,10 +10,9 @@ accumulated.
 The output shape is documented at the bottom of get_output.
 """
 import time
-import numpy as np
 from backend.lenses import BaseLens
 from backend.config import (
-    EMOTION_VA, EMO_CLASSES,
+    EMO_CLASSES,
     L1_MIN_FACES, L1_VERDICT_HI, L1_VERDICT_MD, L1_VERDICT_LO,
 )
 

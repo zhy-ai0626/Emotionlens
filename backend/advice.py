@@ -8,7 +8,24 @@ NEVER logs or prints the key.
 import os
 import json
 import httpx
-from backend.config import rule_based_advice
+from backend.log import log
+
+
+def rule_based_advice(metrics: dict) -> str:
+    """Rule-based English coaching advice (fallback when no LLM is configured)."""
+    anx = metrics.get("anxiety", 0)
+    exp = metrics.get("expressiveness", 0)
+    pos = metrics.get("positivity", 0)
+    tips = []
+    if anx > 0.3:
+        tips.append("Slow down and breathe — your anxiety is showing.")
+    if exp < 0.2:
+        tips.append("Add more facial expression and energy to your delivery.")
+    if pos > 0.5:
+        tips.append("Great presence and positivity — keep it up!")
+    if not tips:
+        tips.append("Keep practicing — you're building a solid foundation.")
+    return " ".join(tips)
 
 
 def _load_llm_config() -> dict:
@@ -70,5 +87,7 @@ def gen_advice(metrics: dict) -> tuple[str, str]:
         r.raise_for_status()
         text = r.json()["choices"][0]["message"]["content"].strip()
         return text, "llm"
-    except Exception:
+    except Exception as e:
+        # Never log the key; the exception text from httpx does not contain it.
+        log.warning("LLM advice failed (%s); using rule-based tips", type(e).__name__)
         return rule_based_advice(metrics), "rule"

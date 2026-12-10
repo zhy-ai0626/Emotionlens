@@ -1,10 +1,8 @@
 """L4 · Speech Coach — timed session with LLM-powered coaching advice (multi-face)."""
-import time
 import asyncio
 from backend.lenses import BaseLens
-from backend.config import (
-    EMOTION_VA, EMO_CLASSES, L4_POS_V_THRESHOLD, rule_based_advice,
-)
+from backend.config import L4_POS_V_THRESHOLD
+from backend.log import log
 
 
 class SpeechCoachLens(BaseLens):
@@ -94,11 +92,22 @@ class SpeechCoachLens(BaseLens):
 
         return out
 
+    def claim_finalize(self) -> bool:
+        # The flag stops the per-frame poll from scheduling a second LLM call
+        # before the first one has written _result.
+        if self.state == "generating" and self._result is None and not self._finalize_started:
+            self._finalize_started = True
+            return True
+        return False
+
     async def finalize(self):
         """Called after timer expires: compute metrics, call LLM, cache result."""
-        import asyncio
+        from backend.advice import gen_advice, rule_based_advice
         metrics = self._compute_metrics()
-        from backend.advice import gen_advice
-        advice, source = await asyncio.to_thread(gen_advice, metrics)
+        try:
+            advice, source = await asyncio.to_thread(gen_advice, metrics)
+        except Exception as e:      # gen_advice already falls back; belt and braces
+            log.error("speech coach finalize failed: %s", e)
+            advice, source = rule_based_advice(metrics), "rule"
         self._result = {**metrics, "advice": advice, "advice_source": source}
         self.state = "done"

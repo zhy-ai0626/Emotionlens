@@ -1,5 +1,4 @@
 """L2 · CODE RED — real-time threat alert (multi-face aware)."""
-import time
 import random
 from backend.lenses import BaseLens
 from backend.config import (
@@ -12,12 +11,12 @@ from backend.config import (
 def _face_r(probs: dict) -> float:
     """Compute risk r for a single face."""
     p_neg = probs.get("anger", 0) + probs.get("disgust", 0)
-    v = sum(EMOTION_VA[e]["valence"] * probs.get(e, 0) for e in EMOTION_VA)
     a = sum(EMOTION_VA[e]["arousal"] * probs.get(e, 0) for e in EMOTION_VA)
     return L2_W1 * p_neg + L2_W2 * a
 
 
 class CodeRedLens(BaseLens):
+    history_window = 5.0   # spike/sustain checks look back <= 0.5 s
     id = "m2"
     title = "CODE RED"
 

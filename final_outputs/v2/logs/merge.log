@@ -1,0 +1,8 @@
+self-captured subject split (locked map): train=['user2', 'user3', 'user4', 'user6']  val=['user1']  test=['user5']
+RAF-DB scanned: train=11045  val=1226  test=3068  (val_frac=0.1)
+
+train: total= 39401  self= 588  FERPlus= 27768  RAF-DB= 11045  -> /content/dataset/train.csv
+  val: total=  5290  self= 495  FERPlus=  3569  RAF-DB=  1226  -> /content/dataset/val.csv
+ test: total=  6751  self= 120  FERPlus=  3563  RAF-DB=  3068  -> /content/dataset/test.csv
+
+Merge complete. Next step: training/train.py will read dataset/{train,val,test}.csv.

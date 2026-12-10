@@ -4,123 +4,151 @@
 
 # EmotionLens
 
-**实时人脸表情识别 Web 应用：一条情绪识别流水线，接 6 个应用场景**
+**在浏览器里实时识别人脸表情：一个情绪模型，接多个应用场景**
 
 ![Python](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)
 ![PyTorch](https://img.shields.io/badge/PyTorch-ResNet18-EE4C2C?logo=pytorch&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-WebSocket-009688?logo=fastapi&logoColor=white)
-![OpenCV](https://img.shields.io/badge/OpenCV-4.x-5C3EE8?logo=opencv&logoColor=white)
+![Frontend](https://img.shields.io/badge/Frontend-vanilla%20ES%20modules-F7DF1E?logo=javascript&logoColor=black)
 
 </div>
 
----
+AIT202《深度学习方法与应用》第 10 组期末项目。
 
-## 简介
+一个 ResNet-18 表情模型，上面接若干个应用（lens）。浏览器把摄像头画面发给本机的 FastAPI 服务；服务端逐帧检测人脸、分成 7 类表情、跨帧跟踪同一个人，结果实时显示为单人读数和群体读数。
 
-EmotionLens 在浏览器里打开摄像头，后端逐帧检测人脸、识别 7 类表情（neutral / happiness / surprise / sadness / anger / disgust / fear），再把同一条情绪数据流交给不同的 **Lens（应用场景）** 做聚合和展示，例如群体观众反应曲线、演讲教练、表情模仿小游戏。
+7 类表情：neutral（中性）· happiness（高兴）· surprise（惊讶）· sadness（悲伤）· anger（愤怒）· disgust（厌恶）· fear（恐惧）。
 
-项目还包含模型训练与个性化微调：通用模型在 FER+、RAF-DB 和自采数据上训练，再为每位组员单独微调一个个性化模型，演示时可在界面上一键切换对比。
+## 能做什么
 
-## 功能
+| 入口 | 视图 | 显示什么 | 后端 lens |
+|---|---|---|---|
+| 主导航 | **实时分析** | 人脸准星框、单人或全体平均读数、7 条情绪通道、带「主导情绪切换」标记的时间线 | m3 |
+| 主导航 | **会话记录** | 开始 / 结束一次记录，最后给出结论（正面 / 中性 / 负面占比、满意度），可切换「单人」和「全体」 | m1 / m6 |
+| More 菜单 | 演讲教练 | 计时练习（10 秒 – 3 分钟），结束后给出指标和建议（配置了 LLM 就用 AI 写，否则用内置规则） | m4 |
+| More 菜单 | Code Red | 现场有人愤怒或紧张突然升高、或持续偏高时报警 | m2 |
+| More 菜单 | 表情模仿游戏 | 在倒计时内做出目标表情 | m5 |
+| More 菜单 | 模型对比 | 通用模型和个性化模型看同一张脸的结果 | m7 |
+| 设置（右上角） | 模型、性能、分享 | 选择模型（会话记录进行中会锁定）、查看每秒结果数和往返延迟 | — |
 
-| Lens | 名称 | 做什么 |
-|---|---|---|
-| m0 | Live | 实时显示每张脸的 7 类表情概率 |
-| m1 | Dining Single | 单人用餐情绪时间线，结束后给出评价 |
-| m2 | CODE RED | 多人场景下按负面情绪与唤醒度计算风险，持续偏高时报警 |
-| m3 | Audience Reactions | 观众群体情绪的饼图 + 时间轴，可点选关注某个人 |
-| m4 | Speech Coach | 计时演讲，结束后由 LLM 生成表情管理建议（未配置 API 时用规则生成） |
-| m5 | Mimic Game | 随机给出目标表情，模仿得分的小游戏 |
-| m6 | Dining Group | 多人用餐：每人每时间桶一票，汇总成群体情绪 |
-| m7 | Model Compare | 通用模型与个性化模型对比 |
-
-其他特性：
-
-- **7 个模型预加载**：通用模型 + 6 个个性化模型启动时全部载入显存，界面下拉即可切换
-- **多人跟踪**：IoU 匹配 + EMA 平滑，给每张脸分配稳定的 `track_id`，点击人脸框可锁定关注对象
-- **前端绘制**：后端只推送框和概率（JSON），由前端 Canvas 绘制，单帧数据量约 1 KB
-- **推理校准**：针对训练时过采样的类别做 logit 调整，并用温度缩放让错误预测显示为“不确定”而不是“高置信错误”
-- **局域网 / 公网访问**：启动时打印本机、局域网地址，可选通过 localtunnel 生成公网链接
-
-## 模型结果
-
-| 模型 | 评估集 | 准确率 |
-|---|---|---|
-| 通用模型 `best.pt`（ResNet18，30 epoch） | 测试集 6,729 张（FER+ / RAF-DB / 自采） | **82.5%** |
-| 通用模型 | 某位组员本人的 22 张照片 | 9.1% |
-| 个性化模型（在该组员 88 张照片上微调 5 epoch） | 同上 22 张 | **59.1%** |
-
-> 个性化评估样本很小（22 张），数字只说明“针对个人微调有明显帮助”，不代表一般性能。完整日志见 `final_outputs/train.log`、`final_outputs/finetune.log`。
-
-## 技术栈
-
-- **模型**：PyTorch、torchvision ResNet18；训练使用 label smoothing、mixup、TTA；`distill_hsemotion.ipynb` 尝试了用 HSEmotion 做知识蒸馏
-- **人脸检测**：MTCNN（facenet-pytorch），裁剪时留 20 px 边距，与训练流程保持一致
-- **后端**：FastAPI + Uvicorn，WebSocket 双向通信
-- **前端**：原生 HTML / CSS / JavaScript，Canvas 绘制
+点击一张脸就只看这个人；点击空白处回到全体。`http://localhost:8000/#session` 这样的链接可以直接打开某个视图。
 
 ## 快速开始
 
-### 环境要求
-
-- Python 3.11
-- 推荐 NVIDIA GPU + CUDA（CPU 也能跑，帧率较低）
-- 摄像头、Chrome 浏览器
-
-### 安装与运行
+需要：摄像头；Python 3.10 或 3.11；Chrome、Edge 或 Safari。建议有 NVIDIA 显卡或 Apple 芯片（MPS）；只用 CPU 时每秒不到 5 个结果。
 
 ```bash
-git clone https://github.com/zhy-ai0626/Emotionlens.git
-cd Emotionlens
-
-conda create -n emotion python=3.11 -y
-conda activate emotion
-
-# 有 NVIDIA 显卡时先装 CUDA 版 PyTorch（以 CUDA 12.4 为例）
+conda create -n emotion-demo python=3.11 -y
+conda activate emotion-demo
+# 按机器选 PyTorch 版本，例如 NVIDIA CUDA 12.4
 pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
 pip install -r requirements.txt
+```
 
+**模型权重**（`*.pt`，每个约 45 MB）：仓库里只有旧的 v1 权重（`final_outputs/*.pt`）。默认使用的 v2 权重（`final_outputs/v2/*.pt`）不在 git 里，需要从小组的共享网盘把这个文件夹拷过来。没有它也能启动，只是会用 v1 模型。
+
+```bash
 python main.py
 ```
 
-启动后浏览器会自动打开 <http://localhost:8000>。启动日志出现 `MTCNN ready (device=cuda)` 说明 GPU 已生效。
+浏览器会打开 <http://localhost:8000>，允许使用摄像头即可。按 Ctrl+C 停止。
 
-### 可选：Speech Coach 的 LLM 建议
+| 参数 | 作用 |
+|---|---|
+| `--port 8000` | 服务端口 |
+| `--no-browser` | 不自动打开浏览器 |
+| `--share` | 另外开一个 `localtunnel` 公网链接（需要 Node.js / `npx`）。**这个链接没有登录**，拿到链接的人都能用，只在需要时打开 |
+| `EMO_DEVICE=cpu` | 强制指定分类模型的设备（默认顺序 cuda → mps → cpu） |
+| `EMO_MODEL=user3` | 新连接默认使用的模型（默认 `best`） |
+| `EMO_LOG_LEVEL=DEBUG` | 输出更多后端日志（stderr） |
 
-在环境变量里设置 `EMO_LLM_API_KEY`，并在项目根目录新建 `config.local.json` 写入 `base_url` 和 `model`（该文件已被 Git 忽略）。不配置时自动改用规则生成的建议。
+演讲教练的 AI 建议：设置环境变量 `EMO_LLM_API_KEY`，再在项目根目录的 `config.local.json` 里写 `base_url` 和 `model`（兼容 OpenAI 接口的对话服务）。这个文件已被 git 忽略。
 
-演示流程、现场故障排查和演示前检查清单见 [README_DEMO.md](README_DEMO.md)。
+隐私：画面只在内存里分析，不会写到磁盘。
 
-## 项目结构
+## 模型与准确率
 
-```text
-Emotionlens/
-├── main.py                  # 启动入口：打印访问地址、可选公网隧道、启动 Uvicorn
-├── backend/
-│   ├── server.py            # FastAPI 应用与 /ws WebSocket
-│   ├── engine_fer.py        # 检测 → 裁剪 → 分类 → 跟踪 的推理引擎
-│   ├── config.py            # 模型注册表、Lens 注册表、各 Lens 参数
-│   ├── advice.py            # Speech Coach 的 LLM / 规则建议
-│   └── lenses/              # 每个应用场景一个文件，继承 BaseLens
-├── frontend/                # index.html / app.js / styles.css
-├── final_outputs/           # 训练好的权重（best.pt、personalized_user1–6.pt）与日志
-├── distill_hsemotion.ipynb  # 知识蒸馏实验
-├── test_compare.py          # 模型对比脚本
-└── tests/
+| 模型（设置 → Emotion model） | 文件 |
+|---|---|
+| General v2，默认 | `final_outputs/v2/best.pt` |
+| Personalized user1 … user6 | `final_outputs/v2/personalized_user*.pt`（在 v2 基础上为某一个人微调） |
+| General v1，旧版，用于对照 | `final_outputs/best.pt` |
+
+General v2 的测试结果（来自 `final_outputs/v2/history.json`）：
+
+| 测试集 | 准确率 | Macro-F1 | 图片数 |
+|---|---|---|---|
+| RAF-DB 官方测试集 | 83.1% | 0.76 | 3068 |
+| FER+ 官方测试集 | 82.0% | 0.69 | 3536 |
+| 自采摄像头数据，没参与训练的人（user5） | 40.0% | 0.35 | 110 |
+| …同上，只分正面 / 中性 / 负面三类 | 62.7% | — | 110 |
+
+怎么看这些数字：
+
+- 在公开照片数据集上表现不错；但对**镜头前一个新的人，效果明显变差**。悲伤（召回 0%）和愤怒（7%）几乎认不出来。测试图片只有 110 张，40% 的 95% 置信区间大约是 31%–49%。
+- 按 app 实际的推理流程评估（`scripts/compare_models.py`）：v2 在验证用的那个人身上显著好于 v1，但在完全没见过的人身上，提升**不显著**（macro-F1 0.239 → 0.262，95% 置信区间 −0.074 … +0.122）。
+- 置信度经过校准（期望校准误差 0.016）：界面显示「60%」时，大约六成是对的。
+- 个性化模型对它针对的那个人有帮助（在该人预留的照片上，user1 57% → 69%，user5 41% → 68%；样本很小）。
+- 瓶颈在自采数据：只有 6 个人，都是摆拍、表情幅度小。详细分析和下一步见 [改进方案.md](改进方案.md)。
+
+## 工作原理
+
+```
+浏览器摄像头 ── JPEG 帧（二进制 WebSocket，背压：最多 2 帧在途）
+  → MTCNN 检测人脸 → 按模型自带的裁脸规则裁剪 → 224×224
+  → ResNet-18 → 校准后的 7 类 softmax
+  → 每个连接独立的跟踪器（IoU 匹配 + 指数平滑，编号稳定）
+  → 当前 lens（m1 … m7）生成输出；长时间线只发增量
+  → 浏览器画准星框、读数和图表（每个动画帧最多画一次）
 ```
 
-### 新增一个 Lens
+每个浏览器标签页在服务端都有自己的跟踪器、模型选择、关注对象和 lens 状态，多人同时用互不干扰。模型推理在单独的工作线程里跑，事件循环不会被卡住。
 
-1. 在 `backend/lenses/` 新建文件，继承 `BaseLens`，实现 `get_output()`
-2. 在 `backend/config.py` 的 `LENS_DEFS` 注册 id、标题和图标
-3. 在前端 `app.js` 的 `LENS_DEFS` 中加入对应的渲染逻辑
+## 目录结构
 
-## 致谢
+```
+main.py                   启动入口（--share / --port / --no-browser）
+backend/
+  config.py               唯一的配置来源：类别、裁脸和校准常量、模型注册表、lens 定义
+  engine_fer.py           MTCNN + ResNet-18 推理（共享、只读）
+  tracker.py              每个连接一个的人脸跟踪器
+  server.py               FastAPI：GET /config、GET /models、WebSocket /ws
+  delta.py                时间线增量编码
+  advice.py               演讲教练建议（LLM 或规则）
+  lenses/                 每个 lens 一个类（m1 … m7）
+frontend/                 原生 ES 模块，不需要构建
+  index.html, styles.css  页面骨架和全部样式
+  main.js                 入口：状态、服务器消息、渲染循环
+  js/                     传输、摄像头、准星层、关注对象、侧栏、图表、模型、图标、配置
+  js/lenses/              每个 lens 一个面板组件 + index.js（视图表）
+  DESIGN.md               设计规范：颜色字体、组件、布局、模块依赖
+  app.js                  给缓存了旧页面的浏览器用的刷新脚本
+training/                 数据采集、数据集合并、训练、Colab 笔记本
+                          （见 training/README_training.md）
+scripts/                  模型对比和自采数据评估
+tests/                    pytest 测试 + 前端单元测试（Node）
+final_outputs/            权重（v2 不在 git 里）和训练记录
+```
 
-- 数据集：[FER+](https://github.com/microsoft/FERPlus)、[RAF-DB](http://www.whdeng.cn/raf/model1.html)
-- 人脸检测：[facenet-pytorch](https://github.com/timesler/facenet-pytorch)
-- 对比模型：[HSEmotion](https://github.com/av-savchenko/hsemotion)
+`training/raw/` 和 `training/raw_face/` 是真人的人脸照片，永远不提交。
+
+## 测试
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest tests
+node --test tests/frontend/*.test.mjs   # 前端逻辑；装了 Node 18+ 时 pytest 也会顺带跑
+```
+
+WebSocket 和裁脸一致性测试需要模型权重和 `facenet-pytorch`，缺少时会自动跳过。
+
+## 延伸阅读
+
+- [frontend/DESIGN.md](frontend/DESIGN.md)：界面设计规范、功能分层、模块依赖
+- [改进方案.md](改进方案.md)：项目体检、已修复的问题、实测结果和下一步
+- [training/README_training.md](training/README_training.md)、[training/README_capture.md](training/README_capture.md)：训练和数据采集
+- [README_DEMO.md](README_DEMO.md)：演示机部署和 2 分钟演示脚本
 
 ## 许可证
 
-代码采用 MIT 许可证，见 [LICENSE](LICENSE)。训练数据集有各自的使用条款（例如 RAF-DB 仅限非商业研究），复用 `final_outputs/` 中的模型权重前请先确认。
+[MIT](LICENSE) © 2026 zhy-ai0626。训练用的公开数据集（FER+、RAF-DB）有各自的许可；自采的人脸照片不公开。

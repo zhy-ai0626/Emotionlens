@@ -1,0 +1,9 @@
+{
+  "_comment": "Self-captured subject -> split. Read by merge_ferplus.py and training/train.py. Split by person so nobody appears in two splits. val=user1 covers all 7 classes; test=user5 is held out. Subjects not listed default to train.",
+  "user1": "val",
+  "user2": "train",
+  "user3": "train",
+  "user4": "train",
+  "user5": "test",
+  "user6": "train"
+}
