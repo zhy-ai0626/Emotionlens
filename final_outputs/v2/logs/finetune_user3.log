@@ -1,0 +1,46 @@
+device: cuda
+loaded /content/drive/MyDrive/emotionlens_train/results/ckpt/best.pt: epoch=26  val_acc(saved)=0.804  img_size=224  face_dir=raw_face
+
+target=user3  n=120
+  class dist: {'neutral': 78, 'surprise': 14, 'anger': 14, 'fear': 14}
+  ft_train  n=105  ({'neutral': np.int64(63), 'anger': np.int64(14), 'fear': np.int64(14), 'surprise': np.int64(14)})
+  ft_eval   n=15  ({'neutral': np.int64(15)})
+
+=== Generic (best.pt) on ft_eval ===
+  acc=1.000  loss=0.351  n=15
+generic ft_eval (rows=true, cols=pred):
+          neutr  happi  surpr  sadne  anger  disgu   fear
+ neutral     15      0      0      0      0      0      0
+happines      0      0      0      0      0      0      0
+surprise      0      0      0      0      0      0      0
+ sadness      0      0      0      0      0      0      0
+   anger      0      0      0      0      0      0      0
+ disgust      0      0      0      0      0      0      0
+    fear      0      0      0      0      0      0      0
+
+frozen up to layer3.  trainable params = 8,397,319 / 11,180,103 (75.1%)
+  ft epoch 1/5  loss=0.383  acc=0.971
+  ft epoch 2/5  loss=0.105  acc=0.981
+  ft epoch 3/5  loss=0.083  acc=0.971
+  ft epoch 4/5  loss=0.041  acc=0.990
+  ft epoch 5/5  loss=0.039  acc=0.990
+
+=== Personalized on ft_eval ===
+  acc=1.000  loss=0.079  n=15
+personalized ft_eval (rows=true, cols=pred):
+          neutr  happi  surpr  sadne  anger  disgu   fear
+ neutral     15      0      0      0      0      0      0
+happines      0      0      0      0      0      0      0
+surprise      0      0      0      0      0      0      0
+ sadness      0      0      0      0      0      0      0
+   anger      0      0      0      0      0      0      0
+ disgust      0      0      0      0      0      0      0
+    fear      0      0      0      0      0      0      0
+
+=== Generic vs Personalized on ft_eval ===
+  generic       acc = 1.000
+  personalized  acc = 1.000
+  delta             = +0.000
+
+saved: /content/training/checkpoints/ft_user3/personalized.pt
+saved: /content/training/checkpoints/ft_user3/personalized_report.json

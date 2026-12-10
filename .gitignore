@@ -1,7 +1,29 @@
-.DS_Store
+# Python / OS clutter
 __pycache__/
 *.pyc
-.venv/
-venv/
-.env
-report/
+.pytest_cache/
+.DS_Store
+._*
+
+# Model weights (≈45 MB each). Keep them out of git; see README.md
+# ("Model files") for where they live. Use Git LFS if you must version them.
+*.pt
+*.pth
+*.onnx
+!backend/assets/face_detection_yunet.onnx
+
+# Datasets — training/raw holds face photos of real people: never commit.
+training/raw/
+training/raw_face/
+training/dataset/
+training/FERPlus/
+training/DATASET/
+training/training/checkpoints*/
+
+# Local secrets / machine-specific settings
+config.local.json
+.claude/settings.local.json
+
+# Course report and cover page (names and student IDs of the group): not published
+/10_Report.pdf
+/10_Cover.pdf

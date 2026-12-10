@@ -1,61 +1,78 @@
 """EmotionLens · FastAPI WebSocket server.
 
-Routes webcam frames through EngineFER, then dispatches to the active Lens.
-Supports the shared control protocol: {type:"control", mode, action, duration}.
+Routes webcam frames through EngineFER, then dispatches to the active lens.
+
+Client → server messages
+  binary                 8-byte little-endian float64 client ts + JPEG bytes
+  {"type":"frame", ts, data}           legacy: JPEG as a base64 data URL
+  {"type":"control", mode, action, duration}   start / stop / reset a lens
+  {"type":"set_mode", mode}            switch the active lens
+  {"type":"set_model", key}            switch this connection's model
+  {"type":"set_focus", track_id}       focus one face (null = none)
+  {"type":"set_compare_personalized", key}     m7 column
+  {"type":"resync"}                    client lost a timeline delta
+
+Server → client messages
+  {"type":"result", ts, server_ts, faces, mode, mode_output, frame_width,
+   frame_height, model_key}           one per processed frame
+  {"type":"dropped", ts}              a frame that was skipped (newer one queued)
+  {"type":"model_changed", key, label} / {"type":"model_error", key, error}
 """
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from fastapi.staticfiles import StaticFiles
-from fastapi.responses import RedirectResponse
 import asyncio
+import base64
 import json
 import os
-import base64
-import numpy as np
-import cv2
+import struct
+import time
+from concurrent.futures import ThreadPoolExecutor
 
-from backend.engine_fer import EngineFER
-from backend.config import MODEL_REGISTRY
+import cv2
+import numpy as np
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.responses import RedirectResponse
+from fastapi.staticfiles import StaticFiles
+
+from backend.config import EMO_CLASSES, LENS_DEFS, MODEL_REGISTRY
+from backend.delta import DeltaState
+from backend.engine_fer import EngineFER, FaceTracker
 from backend.lenses.l1_cafeteria import CafeteriaMoodLens
 from backend.lenses.l2_code_red import CodeRedLens
 from backend.lenses.l3_audience import AudienceReactionsLens
 from backend.lenses.l4_speech import SpeechCoachLens
 from backend.lenses.l5_mimic import MimicGameLens
 from backend.lenses.l6_dining_group import DiningGroupLens
+from backend.lenses.l7_compare import ModelCompareLens
+from backend.log import log
 
-# Resolve frontend directory relative to this file (not cwd)
 _FRONTEND_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "frontend"))
 
 app = FastAPI()
 app.mount("/frontend", StaticFiles(directory=_FRONTEND_DIR), name="frontend")
 
 
-@app.get("/")
-def read_root():
-    return RedirectResponse(url="/frontend/index.html")
+@app.middleware("http")
+async def _revalidate_frontend(request, call_next):
+    """Make browsers re-check every frontend file (cheap 304 when unchanged).
+    Without this a cached index.html can be paired with a newer main.js /
+    js/*.js module and the page fails to start."""
+    response = await call_next(request)
+    if request.url.path == "/" or request.url.path.startswith("/frontend/"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
 
-
-@app.get("/models")
-def list_models():
-    """Return the model registry so the frontend can build a picker."""
-    return {
-        "active": engine.model_key,
-        "active_label": engine.model_name,
-        "models": [
-            {
-                "key": k,
-                "label": cfg["label"],
-                "architecture": cfg["architecture"],
-                "available": os.path.exists(os.path.abspath(cfg["path"])),
-            }
-            for k, cfg in MODEL_REGISTRY.items()
-        ],
-    }
-
-
-# ── Global engine (shared across all connections) ──────────────
+# ── Global engine (shared, read-only resources) ────────────────
 engine = EngineFER()
 
-# ── Lens registry ──────────────────────────────────────────────
+# All model / detector calls run on ONE worker thread:
+#   * the event loop stays free to receive frames and control messages
+#     (and to serve other connections) while a frame is being processed;
+#   * MTCNN and the classifiers are never called concurrently, so the
+#     engine needs no locking.
+_INFER_POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="infer")
+
+# Binary frame layout: 8-byte little-endian float64 client ts, then JPEG.
+_TS_HEADER = struct.Struct("<d")
+
 LENS_CLASSES = {
     "m1": CafeteriaMoodLens,
     "m2": CodeRedLens,
@@ -63,214 +80,226 @@ LENS_CLASSES = {
     "m4": SpeechCoachLens,
     "m5": MimicGameLens,
     "m6": DiningGroupLens,
+    "m7": ModelCompareLens,
 }
+# Lenses that follow one person: when a face is focused they only see it.
+# (m1 sees nothing at all without a focus — the client picks one at Start.)
+_FOCUSED_LENSES = ("m1", "m4", "m5")
 
 
+# ── HTTP ───────────────────────────────────────────────────────
+@app.get("/")
+def read_root():
+    return RedirectResponse(url="/frontend/index.html")
+
+
+@app.get("/config")
+def get_config():
+    """Class order and lens definitions — the frontend's single source."""
+    return {"emotions": EMO_CLASSES, "lenses": LENS_DEFS}
+
+
+@app.get("/models")
+def list_models():
+    """Model registry for the frontend picker."""
+    return {
+        # Default for new connections; each connection may switch on its own.
+        "active": engine.default_key,
+        "active_label": engine.model_label(engine.default_key),
+        "models": [
+            {
+                "key": k,
+                "label": cfg["label"],
+                "architecture": cfg["architecture"],
+                "available": engine.has_model(k),
+            }
+            for k, cfg in MODEL_REGISTRY.items()
+        ],
+    }
+
+
+# ── helpers ────────────────────────────────────────────────────
+async def _run_inference(fn, *args):
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(_INFER_POOL, fn, *args)
+
+
+def _decode_and_detect(jpeg: bytes, tracker, model_key):
+    """Worker-thread job: JPEG decode + detection + classification.
+    Decoding here (not in the receive loop) means frames that get dropped
+    from the queue are never decoded at all."""
+    img = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
+    if img is None:
+        return None, []
+    return img, engine.process_frame(img, tracker, model_key)
+
+
+async def _finalize(lens):
+    try:
+        await lens.finalize()
+    except Exception:
+        log.exception("finalize failed for lens %s", lens.id)
+        lens.state = "done"
+
+
+# ── WebSocket ──────────────────────────────────────────────────
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
     await websocket.accept()
+    log.info("client connected")
 
-    # Each connection gets its own lens instances (per-mode state isolation)
-    lenses: dict = {}
-    for mode_id, cls in LENS_CLASSES.items():
-        lenses[mode_id] = cls()
-
+    # Per-connection state: own lenses, track IDs, model, focus and deltas,
+    # so two open tabs never interfere.
+    lenses = {mode_id: cls() for mode_id, cls in LENS_CLASSES.items()}
     current_mode = "m0"
-    focus_track_id = None   # connection-level: which track the user has selected
+    focus_track_id = None
+    tracker = FaceTracker()
+    model_key = engine.default_key
+    deltas = DeltaState()            # see backend/delta.py
+    frame_queue: asyncio.Queue = asyncio.Queue(maxsize=1)   # newest frame only
 
-    # m7 · Model Compare — connection state (bypasses lens contract)
-    compare_personalized_key = "user1"
-    m7_state = {"emit_ts": 0.0, "focus_seen": 0.0, "mode_out": {"status": "no_focus"}}
+    async def enqueue_frame(jpeg: bytes, client_ts):
+        """Keep only the newest frame. Every frame the client sent gets
+        exactly one reply — a result, or a "dropped" ack — so the client's
+        in-flight counter never leaks."""
+        ts = time.time()   # server clock: the single time base for lenses
+        if frame_queue.full():
+            try:
+                old = frame_queue.get_nowait()
+                await websocket.send_json({"type": "dropped", "ts": old[1]})
+            except asyncio.QueueEmpty:
+                pass
+        frame_queue.put_nowait((ts, client_ts, jpeg, current_mode))
 
-    # Frame-drop queue
-    frame_queue: asyncio.Queue = asyncio.Queue(maxsize=1)
+    async def run_lens(mode, ts, img, faces):
+        """Feed the active lens and return its mode_output."""
+        nonlocal focus_track_id
+        lens = lenses.get(mode)
+        if lens is None:                       # m0 · Live: no lens
+            return {}
+
+        if mode == "m7":
+            face = lens.due(ts, faces, focus_track_id)
+            if face is not None:
+                results = await _run_inference(
+                    engine.compare_face, img, face["bbox"], lens.compare_keys())
+                lens.set_results(ts, focus_track_id, results)
+            if lens.focus_expired:
+                focus_track_id = None
+            return lens.get_output(ts)
+
+        if mode in _FOCUSED_LENSES and focus_track_id is not None:
+            # Missing focused person → empty list (never substitute a
+            # bystander); m1 pauses its timer on an empty list.
+            lens.add_frame(ts, [f for f in faces if f["track_id"] == focus_track_id])
+        elif mode == "m1":
+            lens.add_frame(ts, [])
+        else:
+            lens.add_frame(ts, faces)
+        out = lens.get_output(ts)
+        if lens.claim_finalize():              # e.g. m4 timer ran out → LLM call
+            asyncio.create_task(_finalize(lens))
+        return out
 
     async def frame_processor():
-        """Background task: consume latest frame, run engine + active lens, send results."""
-        nonlocal focus_track_id
         while True:
-            ts, img, mode = await frame_queue.get()
+            ts, client_ts, jpeg, mode = await frame_queue.get()
             try:
+                active_key = model_key
+                img, faces = await _run_inference(_decode_and_detect, jpeg, tracker, active_key)
+                if img is None:   # undecodable frame: ack it so the client moves on
+                    await websocket.send_json({"type": "dropped", "ts": client_ts})
+                    continue
+                mode_out = await run_lens(mode, ts, img, faces)
                 h, w = img.shape[:2]
-                faces = engine.process_frame(img, mode)
-
-                # Feed all lenses so their buffers stay in sync.
-                # m4/m5 are single-subject lenses: filter to the focused track if set.
-                mode_out = {}
-                lens = None
-                if mode == "m7":
-                    # m7 · Model Compare — bypasses the lens contract entirely.
-                    # No accumulation, throttled to 1s. When the focused track is
-                    # visible: run engine.compare_face on the current bbox.
-                    # When it disappears: keep the last payload for up to 5s, then
-                    # clear focus_track_id and prompt the client to reselect.
-                    focus = None
-                    if focus_track_id is not None:
-                        focus = next(
-                            (f for f in faces if f["track_id"] == focus_track_id),
-                            None,
-                        )
-                    if focus is not None:
-                        m7_state["focus_seen"] = ts
-                        if ts - m7_state["emit_ts"] >= 1.0:
-                            keys = ["best", compare_personalized_key]
-                            m7_state["mode_out"] = {
-                                "status": "active",
-                                "results": engine.compare_face(img, focus["bbox"], keys),
-                                "focus_track_id": focus_track_id,
-                                "compare_keys": keys,
-                                "personalized_key": compare_personalized_key,
-                            }
-                            m7_state["emit_ts"] = ts
-                        mode_out = m7_state["mode_out"]
-                    else:
-                        if focus_track_id is None:
-                            mode_out = {"status": "no_focus"}
-                            m7_state["mode_out"] = mode_out
-                        elif ts - m7_state["focus_seen"] > 5.0:
-                            focus_track_id = None
-                            mode_out = {"status": "no_focus"}
-                            m7_state["mode_out"] = mode_out
-                        else:
-                            mode_out = {
-                                "status": "focus_lost",
-                                "focus_track_id": focus_track_id,
-                                "lost_seconds": round(ts - m7_state["focus_seen"], 1),
-                            }
-                            m7_state["mode_out"] = mode_out
-                elif mode in lenses:
-                    lens = lenses[mode]
-                    if mode in ("m4", "m5") and focus_track_id is not None:
-                        # Focused-subject lens: if the tracked person is missing
-                        # this frame, feed an empty list rather than substituting
-                        # a bystander. Prevents silent data contamination.
-                        filtered = [f for f in faces if f["track_id"] == focus_track_id]
-                        lens.add_frame(ts, filtered)
-                    elif mode == "m1":
-                        # m1 Dining Single: focus is set by the client before Start
-                        # (auto-picks largest face if none clicked). Pass only the
-                        # matching track's frames; empty list signals focus lost →
-                        # lens pauses its timer (see l1_cafeteria._FOCUS_LOST_TIMEOUT).
-                        if focus_track_id is not None:
-                            filtered = [f for f in faces if f["track_id"] == focus_track_id]
-                            lens.add_frame(ts, filtered)
-                        else:
-                            lens.add_frame(ts, [])
-                    else:
-                        lens.add_frame(ts, faces)
-                    mode_out = lens.get_output(ts)
-
-                # M4: auto-trigger LLM finalization when timer expires.
-                # The flag prevents the per-frame poll from spawning duplicate
-                # LLM tasks before the first one writes _result.
-                if (mode == "m4"
-                        and lens is not None
-                        and lens.state == "generating"
-                        and lens._result is None
-                        and not lens._finalize_started):
-                    lens._finalize_started = True
-                    asyncio.create_task(_finalize_m4(lens))
-
                 await websocket.send_json({
                     "type": "result",
-                    "ts": ts,
+                    "ts": client_ts,          # echoed for client-side latency
+                    "server_ts": ts,
                     "faces": faces,
                     "mode": mode,
-                    "mode_output": mode_out,
+                    "mode_output": deltas.encode(mode, mode_out),
                     "frame_width": w,
                     "frame_height": h,
-                    "model_key": engine.model_key,
+                    "model_key": active_key,
                 })
             except WebSocketDisconnect:
                 return
-            except Exception as e:
-                print(f"Processor error: {e}")
+            except Exception:
+                log.exception("frame processing failed (mode %s)", mode)
 
     processor_task = asyncio.create_task(frame_processor())
 
     try:
         while True:
-            text_data = await websocket.receive_text()
-            data = json.loads(text_data)
+            message = await websocket.receive()
+            if message["type"] == "websocket.disconnect":
+                raise WebSocketDisconnect(message.get("code", 1000))
 
-            # ── Control messages (start/stop/reset) ──
-            if data.get("type") == "control":
-                mode = data.get("mode", current_mode)
-                action = data.get("action", "")
-                duration = data.get("duration", None)
-                if mode in lenses:
-                    lenses[mode].handle_control(action, duration)
-                    # M4: after timer expires, needs async LLM call
-                    if mode == "m4" and action == "start":
-                        pass  # Will be handled when timer expires in get_output
+            raw = message.get("bytes")
+            if raw is not None:                     # binary frame
+                if len(raw) > _TS_HEADER.size:
+                    (client_ts,) = _TS_HEADER.unpack_from(raw)
+                    await enqueue_frame(raw[_TS_HEADER.size:], client_ts)
                 continue
 
-            # ── Model switch ──
-            if data.get("type") == "set_model":
+            try:
+                data = json.loads(message.get("text") or "{}")
+            except json.JSONDecodeError:
+                log.warning("ignored non-JSON text message")
+                continue
+            kind = data.get("type")
+
+            if kind == "control":                   # start / stop / reset
+                lens = lenses.get(data.get("mode", current_mode))
+                if lens is not None:
+                    lens.handle_control(data.get("action", ""), data.get("duration"))
+
+            elif kind == "set_model":               # this connection only
                 key = data.get("key", "")
                 try:
-                    label = engine.switch_model(key)
-                    await websocket.send_json({
-                        "type": "model_changed",
-                        "key": engine.model_key,
-                        "label": label,
-                    })
-                except Exception as e:
-                    await websocket.send_json({
-                        "type": "model_error",
-                        "key": key,
-                        "error": str(e),
-                    })
-                continue
+                    label = engine.check_model_key(key)
+                    if key != model_key:
+                        model_key = key
+                        # Fresh tracker so EMA buffers don't mix models. A new
+                        # object (not reset()) because a frame may still be
+                        # using the old one on the worker thread; IDs continue
+                        # so a stale focus id can't hit a new face.
+                        tracker = FaceTracker(start_id=tracker.next_id)
+                    await websocket.send_json(
+                        {"type": "model_changed", "key": model_key, "label": label})
+                except ValueError as e:
+                    await websocket.send_json(
+                        {"type": "model_error", "key": key, "error": str(e)})
 
-            # ── Mode switch ──
-            if data.get("type") == "set_mode":
-                current_mode = data["mode"]
-                continue
+            elif kind == "set_mode":
+                current_mode = data.get("mode", current_mode)
+                deltas.clear()                      # next timeline send is full
 
-            # ── Focus a specific track (for m1/m4/m5/m7 + sidebar) ──
-            if data.get("type") == "set_focus":
+            elif kind == "resync":
+                deltas.clear()
+
+            elif kind == "set_focus":
                 tid = data.get("track_id")
-                focus_track_id = int(tid) if tid is not None else None
-                continue
+                try:
+                    focus_track_id = int(tid) if tid is not None else None
+                except (TypeError, ValueError):
+                    focus_track_id = None
 
-            # ── m7 · pick which Personalized model column shows (user1..user6) ──
-            if data.get("type") == "set_compare_personalized":
+            elif kind == "set_compare_personalized":
                 key = data.get("key", "user1")
                 if key in MODEL_REGISTRY:
-                    compare_personalized_key = key
-                    # Force next m7 tick to recompute immediately
-                    m7_state["emit_ts"] = 0.0
-                continue
+                    lenses["m7"].set_personalized(key)
 
-            # ── Frame ──
-            if data.get("type") == "frame":
-                ts = data["ts"]
-                b64 = data["data"].split(",")[1]
-                img_data = base64.b64decode(b64)
-                np_arr = np.frombuffer(img_data, np.uint8)
-                img = cv2.imdecode(np_arr, cv2.IMREAD_COLOR)
-
-                if img is not None:
-                    # Drop stale frame, enqueue latest
-                    if frame_queue.full():
-                        try:
-                            frame_queue.get_nowait()
-                        except asyncio.QueueEmpty:
-                            pass
-                    frame_queue.put_nowait((ts, img, current_mode))
+            elif kind == "frame":                   # legacy base64 text frame
+                try:
+                    jpeg = base64.b64decode(data["data"].split(",", 1)[1])
+                except (KeyError, IndexError, ValueError):
+                    continue
+                await enqueue_frame(jpeg, data.get("ts"))
     except WebSocketDisconnect:
-        print("Client disconnected")
-    except Exception as e:
-        print(f"WS error: {e}")
+        log.info("client disconnected")
+    except Exception:
+        log.exception("websocket error")
     finally:
         processor_task.cancel()
-
-
-async def _finalize_m4(lens: SpeechCoachLens):
-    """Run M4 finalization (metrics + LLM) in background."""
-    try:
-        await lens.finalize()
-    except Exception as e:
-        print(f"M4 finalize error: {e}")
-        lens.state = "done"

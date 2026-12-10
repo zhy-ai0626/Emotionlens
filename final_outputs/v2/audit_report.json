@@ -1,0 +1,82 @@
+{
+  "ferplus": {
+    "splits": {
+      "FER2013Train": {
+        "images": 28561,
+        "majority_label_counts": {
+          "neutral": 10390,
+          "sadness": 3549,
+          "happiness": 7539,
+          "surprise": 3588,
+          "anger": 2478,
+          "fear": 656,
+          "contempt": 167,
+          "disgust": 194
+        }
+      },
+      "FER2013Valid": {
+        "images": 3579,
+        "majority_label_counts": {
+          "neutral": 1347,
+          "contempt": 25,
+          "happiness": 899,
+          "sadness": 418,
+          "anger": 320,
+          "fear": 75,
+          "surprise": 459,
+          "disgust": 36
+        }
+      },
+      "FER2013Test": {
+        "images": 3574,
+        "majority_label_counts": {
+          "contempt": 29,
+          "sadness": 448,
+          "neutral": 1279,
+          "surprise": 446,
+          "anger": 326,
+          "happiness": 929,
+          "fear": 94,
+          "disgust": 23
+        }
+      }
+    },
+    "fer2013_train_counts_match_official": true,
+    "fer2013_vs_ferplus_agreement": 0.6293
+  },
+  "rafdb": {
+    "train_counts": {
+      "surprise": 1290,
+      "fear": 281,
+      "disgust": 717,
+      "happiness": 4772,
+      "sadness": 1982,
+      "anger": 705,
+      "neutral": 2524
+    },
+    "train_matches_official": true,
+    "test_counts": {
+      "surprise": 329,
+      "fear": 74,
+      "disgust": 160,
+      "happiness": 1185,
+      "sadness": 478,
+      "anger": 162,
+      "neutral": 680
+    },
+    "test_matches_official": true
+  },
+  "duplicates_removed_from_train": {
+    "ferplus": 725
+  },
+  "shortcut_check": {
+    "ferplus": {
+      "stats_classifier_acc": 0.3745,
+      "majority_baseline": 0.3688
+    },
+    "rafdb": {
+      "stats_classifier_acc": 0.3957,
+      "majority_baseline": 0.3884
+    }
+  }
+}

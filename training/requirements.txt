@@ -1,0 +1,3 @@
+# Dependencies for capture.py (data collection).
+# For training / inference, also install training/requirements.txt.
+opencv-python>=4.8

@@ -2,10 +2,11 @@
 import time
 import random
 from backend.lenses import BaseLens
-from backend.config import EMOTION_VA, EMO_CLASSES, L5_HIT_THRESHOLD, L5_TIME_PER_TARGET, L5_TOTAL_ROUNDS, L5_TOTAL_TIME, L5_MAX_SCORE, L5_SCORE_MULTIPLIER
+from backend.config import EMO_CLASSES, L5_HIT_THRESHOLD, L5_TIME_PER_TARGET, L5_TOTAL_ROUNDS, L5_TOTAL_TIME, L5_MAX_SCORE, L5_SCORE_MULTIPLIER
 
 
 class MimicGameLens(BaseLens):
+    history_window = 5.0   # only the latest frame is read
     id = "m5"
     title = "Mimic Game"
 
