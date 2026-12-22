@@ -36,7 +36,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from backend.config import EMO_CLASSES, LENS_DEFS, MODEL_REGISTRY
+from backend.config import EMO_CLASSES, LENS_DEFS, MODEL_REGISTRY, UNCERTAIN_CONF_THRESH
 from backend.delta import DeltaState
 from backend.engine_fer import EngineFER, FaceTracker, NeutralCalibrator
 from backend.lenses.l1_cafeteria import CafeteriaMoodLens
@@ -102,8 +102,8 @@ def read_root():
 
 @app.get("/config")
 def get_config():
-    """Class order and lens definitions — the frontend's single source."""
-    return {"emotions": EMO_CLASSES, "lenses": LENS_DEFS}
+    """Class order, lens definitions, limits — the frontend's single source."""
+    return {"emotions": EMO_CLASSES, "lenses": LENS_DEFS, "uncertain_below": UNCERTAIN_CONF_THRESH}
 
 
 @app.get("/models")

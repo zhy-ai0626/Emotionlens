@@ -12,7 +12,7 @@ import { captureSize, describeCameraError } from '../../frontend/js/camera.js';
 import { VIEWS, LENSES, viewOfMode, DEFAULT_VIEW } from '../../frontend/js/lenses/index.js';
 import { mimicRunning } from '../../frontend/js/lenses/mimic.js';
 import { calibrationView, CalibrationControl } from '../../frontend/js/calibration.js';
-import { EMOTIONS, LENS_DEFS } from '../../frontend/js/config.js';
+import { EMOTIONS, LENS_DEFS, LIMITS, loadConfig } from '../../frontend/js/config.js';
 
 const face = (id, bbox, dominant = 'neutral', p = 0.9) => ({
   track_id: id, bbox, dominant, conf: p, probs: { [dominant]: p },
@@ -147,6 +147,22 @@ test('mimic running state is inferred when the backend sends no "state"', () => 
 
 test('fallback class list is the backend order', () => {
   assert.deepEqual(EMOTIONS, ['neutral', 'happiness', 'surprise', 'sadness', 'anger', 'disgust', 'fear']);
+});
+
+test('loadConfig takes the "Uncertain" limit from the backend', async () => {
+  const [before, realFetch] = [LIMITS.uncertainBelow, globalThis.fetch];
+  const reply = (cfg) => { globalThis.fetch = async () => ({ ok: true, json: async () => cfg }); };
+  try {
+    reply({ uncertain_below: 0.5 });
+    await loadConfig();
+    assert.equal(LIMITS.uncertainBelow, 0.5);
+    reply({});                                   // an older backend: keep the last value
+    await loadConfig();
+    assert.equal(LIMITS.uncertainBelow, 0.5);
+  } finally {
+    LIMITS.uncertainBelow = before;
+    globalThis.fetch = realFetch;
+  }
 });
 
 test('calibration: always a way out while collecting, locked while recording', () => {

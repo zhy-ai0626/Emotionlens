@@ -4,7 +4,7 @@ import json
 import re
 import sys
 
-from backend.config import EMO_CLASSES, LENS_DEFS
+from backend.config import EMO_CLASSES, LENS_DEFS, UNCERTAIN_CONF_THRESH
 from conftest import ROOT
 
 TRAIN_DIR = ROOT / "training"
@@ -60,3 +60,9 @@ def test_subject_split_single_source():
         sys.path.pop(0); sys.path.pop(0)
     assert merge.SELF_SUBJECT_SPLIT == split == train.SELF_SUBJECT_SPLIT
     assert set(split.values()) <= {"train", "val", "test"}
+
+
+def test_frontend_uncertain_limit_matches_the_backend():
+    m = re.search(r"uncertainBelow: ([\d.]+)", _js("js/config.js"))
+    assert float(m.group(1)) == UNCERTAIN_CONF_THRESH
+    assert "LIMITS.uncertainBelow" in _js("js/sidebar.js")

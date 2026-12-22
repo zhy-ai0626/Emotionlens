@@ -27,7 +27,9 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from backend.config import EMO_CLASSES, MODEL_REGISTRY, UNCERTAIN_CONF_THRESH  # noqa: E402
+from backend.config import (  # noqa: E402
+    EMO_CLASSES, MODEL_REGISTRY, UNCERTAIN_CONF_THRESH, WEBCAM_TEMPERATURE,
+)
 from backend.engine_fer import EngineFER, FaceTracker, NeutralCalibrator  # noqa: E402
 from backend.lenses.l1_cafeteria import CafeteriaMoodLens  # noqa: E402
 from backend.lenses.l3_audience import AudienceReactionsLens  # noqa: E402
@@ -115,6 +117,7 @@ def run_replay(args) -> dict:
         engine._loaded["__custom__"] = m
         engine._meta["__custom__"] = meta
         engine._labels["__custom__"] = Path(model_key).name
+        engine.webcam_t["__custom__"] = args.webcam_temperature
         model_key = "__custom__"
 
     tracker = FaceTracker()
@@ -203,6 +206,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--source", required=True, help="video file, image directory, or 'synthetic'")
     ap.add_argument("--model", default="best", help="registry key or path to .pt checkpoint")
+    ap.add_argument("--webcam-temperature", type=float, default=WEBCAM_TEMPERATURE,
+                    help="extra temperature for a .pt path (1 for a personalized model); registry models have their own")
     ap.add_argument("--labels", type=Path, default=None, help="optional CSV: start_s,end_s,label")
     ap.add_argument("--fps", type=float, default=15.0)
     ap.add_argument("--max-frames", type=int, default=300)

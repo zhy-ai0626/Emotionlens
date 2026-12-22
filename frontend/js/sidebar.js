@@ -1,7 +1,7 @@
 /* Sidebar: dominant-emotion card + probability bars for the focused face,
    or the average over all faces ("group view").                           */
 
-import { EMOTIONS, VALENCE, emotionColor } from './config.js';
+import { EMOTIONS, LIMITS, VALENCE, emotionColor } from './config.js';
 import { pct, setText, capitalize } from './dom.js';
 import { emotionGlyph, setGlyph } from './icons.js';
 
@@ -81,7 +81,8 @@ export class Sidebar {
     el.display.style.setProperty('--emo-color', face ? emotionColor(dominant) : 'var(--rule-strong)');
     setText(el.name, face ? capitalize(dominant) : 'No faces');
     const conf = face ? Number(probs[dominant] ?? face.conf ?? 0) : 0;
-    const uncertain = !!face && (!!face.uncertain || conf < 0.45);
+    // The server decides for a person (the limit depends on the model); the group average has no flag.
+    const uncertain = !!face && (face.uncertain ?? conf < LIMITS.uncertainBelow);
     const valence = face ? (uncertain ? 'neutral' : (VALENCE[dominant] || 'neutral')) : 'none';
     setText(el.badge, face ? (uncertain ? 'Uncertain' : capitalize(valence)) : 'Waiting');
     if (el.badge.dataset.valence !== valence) el.badge.dataset.valence = valence;

@@ -115,6 +115,17 @@ def test_mimic_hit_scores_and_advances():
     assert out["score"] > 0 and out["combo"] == 1 and out["round"] == 2
 
 
+def test_mimic_needs_the_target_as_the_main_emotion():
+    lens = MimicGameLens()
+    lens.handle_control("start")
+    target = lens.get_output(T0)["target"]
+    other = "surprise" if target != "surprise" else "fear"
+    lens.add_frame(T0, [make_face(1, {**{e: 0.0 for e in EMO_CLASSES}, other: 0.52, target: 0.48})])
+    assert lens.get_output(T0)["score"] == 0             # the screen says `other`
+    lens.add_frame(T0, [make_face(1, {**{e: 0.0 for e in EMO_CLASSES}, other: 0.48, target: 0.52})])
+    assert lens.get_output(T0)["score"] > 0
+
+
 def test_mimic_only_asks_for_playable_emotions():
     lens = MimicGameLens()
     seen = set()

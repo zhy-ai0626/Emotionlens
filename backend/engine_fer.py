@@ -26,8 +26,8 @@ from backend.config import (  # noqa: E402
     EMO_CLASSES, IMG_SIZE, LOGIT_BIAS, MIN_CROP_PX, MIN_FACE_PX, MODEL_BACKEND,
     MODEL_REGISTRY, NEUTRAL_CALIB_ALPHA, NEUTRAL_CALIB_MIN_SAMPLES,
     NEUTRAL_CALIB_REJOIN_S, NEUTRAL_CALIB_SECONDS, NEUTRAL_CALIB_TIMEOUT, NORM_MEAN,
-    NORM_STD, SOFTMAX_TEMPERATURE, TRACK_IOU_THRESH, UNCERTAIN_CONF_THRESH, USE_TTA,
-    YUNET_MODEL_PATH,
+    NORM_STD, SOFTMAX_TEMPERATURE, TRACK_IOU_THRESH, UNCERTAIN_CONF_THRESH,
+    UNCERTAIN_CONF_THRESH_PLAIN, USE_TTA, YUNET_MODEL_PATH,
 )
 from backend.log import log  # noqa: E402
 from backend.tracker import FaceTracker, iou  # noqa: E402  FaceTracker: re-exported for server.py
@@ -162,6 +162,12 @@ def predict_batch(model, faces_tensor, device, calibration=None, use_tta=False):
     """Calibrated softmax probabilities, shape (N, 7), in EMO order."""
     logits = predict_logits(model, faces_tensor, device, calibration, use_tta=use_tta)
     return _softmax_np(logits)
+
+
+def soften(logits, temperature: float) -> np.ndarray:
+    """Probabilities of one face's calibrated logits after the extra webcam
+    temperature (see WEBCAM_TEMPERATURE): same winner, more honest confidence."""
+    return _softmax_np(np.asarray(logits)[None] / float(temperature))[0]
 
 
 def _probs_dict(probs):
@@ -314,12 +320,16 @@ class NeutralCalibrator:
 class EngineFER:
     """Shared engine. Not thread-safe: callers must serialise calls."""
 
+    webcam_t: dict = {}        # model key → extra temperature, default 1.0
+
     def __init__(self):
         self.device = pick_device()
         self.img_size = IMG_SIZE
         self._loaded: dict = {}
         self._labels: dict = {}
         self._meta: dict = {}
+        self.webcam_t = {k: float(cfg.get("webcam_temperature", 1.0))
+                         for k, cfg in MODEL_REGISTRY.items()}
         log.info("classifier device: %s", self.device)
 
         for k, cfg in MODEL_REGISTRY.items():
@@ -443,9 +453,9 @@ class EngineFER:
                 tensor = _get_aligned_tensor(sz)
             else:
                 tensor = _get_plain_tensor(sz)
-            probs = predict_batch(
+            probs = soften(predict_logits(
                 self._loaded[k], tensor, self.device, meta["calibration"], use_tta=tta
-            )[0]
+            )[0], self.webcam_t.get(k, 1.0))
             dom_idx = int(np.argmax(probs))
             results[k] = {
                 "dominant": EMO[dom_idx],
@@ -513,12 +523,16 @@ class EngineFER:
                 {tid: (bbox, tracker.reading(tid)[1]) for tid, bbox, _ in tracks},
                 time.time() if ts is None else ts)
 
+        temperature = self.webcam_t.get(model_key or self.default_key, 1.0)
+        uncertain_below = UNCERTAIN_CONF_THRESH if temperature > 1 else UNCERTAIN_CONF_THRESH_PLAIN
         results = []
-        for tid, bbox, probs in tracks:
+        for tid, bbox, _ in tracks:
+            logits = tracker.reading(tid)[0]
             if neutral_calibrator is not None and neutral_calibrator.applies_to(tid):
                 # Smoothing is linear, so correcting the smoothed logits equals
                 # smoothing corrected ones — and takes effect at once.
-                probs = _softmax_np((tracker.reading(tid)[0] - neutral_calibrator.offset)[None])[0]
+                logits = logits - neutral_calibrator.offset
+            probs = soften(logits, temperature)      # last step, so it never changes the winner
             dom_idx = int(np.argmax(probs))
             conf = float(probs[dom_idx])
             results.append({
@@ -526,7 +540,7 @@ class EngineFER:
                 "bbox": list(bbox),
                 "conf": conf,
                 "dominant": EMO[dom_idx],
-                "uncertain": conf < UNCERTAIN_CONF_THRESH,
+                "uncertain": conf < uncertain_below,
                 "probs": _probs_dict(probs),
             })
         return results

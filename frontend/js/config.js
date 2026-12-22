@@ -1,5 +1,5 @@
 /* EmotionLens — frontend constants.
-   EMOTIONS and LENS_DEFS are fetched from the backend (GET /config,
+   EMOTIONS, LENS_DEFS and LIMITS are fetched from the backend (GET /config,
    source: backend/config.py) by loadConfig(); the literals below are only a
    fallback so the page still renders if that request fails.
    tests/test_schema.py reads these literals: keep one lens per line. */
@@ -29,6 +29,9 @@ export const LENS_DEFS = {
   m7: { title: 'Model Compare',      icon: '\u{1f52c}',         timer: false, durations: [] },
 };
 
+/* A reading below this confidence is shown as "Uncertain". */
+export const LIMITS = { uncertainBelow: 0.35 };
+
 /* Valence groups, as the backend lenses count them (pos / neu / neg). */
 export const VALENCE = {
   happiness: 'positive', surprise: 'positive', neutral: 'neutral',
@@ -55,7 +58,7 @@ export function loadThemeColors(root = document.documentElement) {
   }
 }
 
-/* Replace EMOTIONS / LENS_DEFS in place with the backend's values
+/* Replace EMOTIONS / LENS_DEFS / LIMITS in place with the backend's values
    (in place, because other modules hold references to these objects). */
 export async function loadConfig() {
   try {
@@ -72,6 +75,7 @@ export async function loadConfig() {
       for (const k of Object.keys(LENS_DEFS)) if (!(k in cfg.lenses)) delete LENS_DEFS[k];
       Object.assign(LENS_DEFS, cfg.lenses);
     }
+    if (Number.isFinite(cfg.uncertain_below)) LIMITS.uncertainBelow = cfg.uncertain_below;
   } catch (err) {
     console.warn('GET /config failed, using built-in defaults:', err);
   }

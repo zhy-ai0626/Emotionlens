@@ -68,13 +68,14 @@ class MimicGameLens(BaseLens):
 
         # Get current face probs
         faces = self._history[-1]["faces"] if self._history else []
-        p_target = 0.0
+        p_target, on_top = 0.0, False
         if faces:
             f = max(faces, key=lambda f2: f2["bbox"][2] * f2["bbox"][3])
             p_target = f.get("probs", {}).get(self._target, 0)
+            on_top = f.get("dominant") == self._target
 
         # Check hit (score doubled, capped at L5_MAX_SCORE)
-        if p_target > L5_HIT_THRESHOLD:
+        if on_top and p_target > L5_HIT_THRESHOLD:
             gain = (10 + self._combo * 2) * L5_SCORE_MULTIPLIER
             self._score = min(L5_MAX_SCORE, self._score + gain)
             self._combo += 1

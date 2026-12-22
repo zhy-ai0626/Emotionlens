@@ -51,7 +51,25 @@ YUNET_MODEL_PATH = os.path.abspath(
     os.path.join(os.path.dirname(__file__), "assets", "face_detection_yunet.onnx")
 )
 USE_TTA = os.getenv("EMO_TTA", "1").lower() not in ("0", "false", "no")
-UNCERTAIN_CONF_THRESH = 0.45
+# Extra softmax temperature for the general models in front of a webcam. Their own
+# temperature was fitted on mostly public photos; on people they never saw they
+# showed 19 points more confidence than they were right. Fitted on the
+# leave-one-subject-out run (scripts/eval_loso.py --loso-dir): best 2.15 over the
+# 6 people (1.6 … 2.6 for single people), and 1.8 for v7 on the two people it
+# never trained on. At 2.0 the average gap is about 0, but for a single person it
+# is still up to 11 points either way.
+# It never changes which emotion wins for a face, only how sure the app looks.
+# Personalized models stay at 1.0: on held-out photos of their own person they are
+# about as right as they claim, and with 2.0 would be 24 … 31 points too modest.
+# (finetune.py fits their temperature on those same photos, so this is optimistic;
+# on anybody else they are overconfident.)
+WEBCAM_TEMPERATURE = 2.0
+# Below this a reading is shown as "Uncertain" and cannot raise an alarm. In the
+# same run such readings were right about 1 time in 5, those above it 6 in 10.
+UNCERTAIN_CONF_THRESH = 0.35
+# The same limit for models that are not softened (personalized, v1, v2): their
+# numbers run higher, and 0.35 would let v2 raise half again as many false alarms.
+UNCERTAIN_CONF_THRESH_PLAIN = 0.45
 # Neutral (resting-face) calibration of one person, see NeutralCalibrator
 NEUTRAL_CALIB_ALPHA       = 1.0
 NEUTRAL_CALIB_SECONDS     = 3.0   # how long the person holds a neutral face
@@ -103,12 +121,13 @@ def _resnet18_entry(relpath, label):
     }
 
 
-def _v7_entry(relpath, label):
+def _v7_entry(relpath, label, webcam_temperature=1.0):
     return {
         "architecture": "timm:tf_efficientnet_b0.ns_jft_in1k",
         "path": os.path.join(_FINAL_OUTPUTS, relpath),
         "state_key": "model_state",
         "label": label,
+        "webcam_temperature": webcam_temperature,   # missing = 1.0 (v1, v2: not needed)
     }
 
 
@@ -116,7 +135,7 @@ _HAS_V7 = os.path.exists(os.path.join(_FINAL_OUTPUTS, "v7_kd", "best.pt"))
 
 if _HAS_V7:
     MODEL_REGISTRY = {
-        "best": _v7_entry("v7_kd/best.pt", "General v7 · ENet-B0 KD"),
+        "best": _v7_entry("v7_kd/best.pt", "General v7 · ENet-B0 KD", WEBCAM_TEMPERATURE),
     }
     for _i in range(1, 7):
         _ukey = f"user{_i}"
@@ -150,6 +169,7 @@ if os.path.exists(os.path.join(_FINAL_OUTPUTS, "v6_dinov2", "best.pt")):
         "path": os.path.join(_FINAL_OUTPUTS, "v6_dinov2", "best.pt"),
         "state_key": "model_state",
         "label": "General v6 · DINOv2-Base (high-acc)",
+        "webcam_temperature": WEBCAM_TEMPERATURE,
     }
 if os.path.exists(os.path.join(_FINAL_OUTPUTS, "v4", "best.pt")):
     MODEL_REGISTRY["v4"] = {
@@ -157,6 +177,7 @@ if os.path.exists(os.path.join(_FINAL_OUTPUTS, "v4", "best.pt")):
         "path": os.path.join(_FINAL_OUTPUTS, "v4", "best.pt"),
         "state_key": "model_state",
         "label": "General v4 · ENet-B0 (AffectNet)",
+        "webcam_temperature": WEBCAM_TEMPERATURE,
     }
 
 # ═══════════════════════════════════════════════════════════════
@@ -181,16 +202,19 @@ LENS_DEFS = {
 L1_MIN_FACES = 1          # minimum faces to consider session valid
 
 # Verdict thresholds (English)
-L1_VERDICT_HI = 75        # >= 75  → "Very satisfied 👍"
-L1_VERDICT_MD = 55        # >= 55  → "Satisfied"
-L1_VERDICT_LO = 40        # >= 40  → "Mixed" ;  < 40 → "Unsatisfied"
+# The score is the average valence on a 0-100 scale: a sure neutral face is 50.
+# Set for the softened confidence (WEBCAM_TEMPERATURE); 75 / 55 / 40 before that.
+L1_VERDICT_HI = 65        # >= 65  → "Very satisfied 👍"
+L1_VERDICT_MD = 52        # >= 52  → "Satisfied"
+L1_VERDICT_LO = 38        # >= 38  → "Mixed" ;  < 38 → "Unsatisfied"
 
 # ═══════════════════════════════════════════════════════════════
 # 4. L2 · CODE RED
 #    risk = W1 * p + W2 * p * arousal, summed over the threat emotions only, so
 #    a laugh or a surprised face (high arousal, not a threat) stays near 0.
-#    Share of v7 readings at or above L2_R_HI on 270 self-captured photos:
-#    surprise 0.83 → 0.09, anger 0.85 → 0.85 (old formula at 0.30 → this one).
+#    "Uncertain" readings never raise an alarm. Replayed calm → expression on
+#    people the model never saw: alarms on neutral 7 %, happiness 0 %, surprise
+#    6 %, and on anger 32 %, disgust 36 %, fear 42 %.
 # ═══════════════════════════════════════════════════════════════
 L2_THREAT    = ("anger", "disgust", "fear")
 L2_W1        = 0.6        # weight for threat-emotion probability
@@ -225,7 +249,9 @@ L4_POS_V_THRESHOLD = 0.2  # valence > this → "positive" frame
 # held-out person, so those rounds could not be won. Add them back when a
 # model gets them right.
 L5_TARGETS = ("happiness", "surprise", "anger", "fear")
-L5_HIT_THRESHOLD = 0.6    # p_target > this → hit
+# A hit needs the target as the main emotion and p_target above this. 0.6 before
+# WEBCAM_TEMPERATURE: as hard as that for the general models, easier for the others.
+L5_HIT_THRESHOLD = 0.4
 L5_TIME_PER_TARGET = 5    # seconds per round
 L5_TOTAL_ROUNDS    = 10   # game over after this many rounds
 L5_TOTAL_TIME      = 60   # … or this many seconds total

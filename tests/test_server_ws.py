@@ -25,7 +25,10 @@ from backend.config import (  # noqa: E402
     CROP_RULE_YUNET_ALIGN,
     EMO_CLASSES,
     LENS_DEFS,
+    MODEL_REGISTRY,
     NEUTRAL_CALIB_SECONDS,
+    UNCERTAIN_CONF_THRESH,
+    WEBCAM_TEMPERATURE,
 )
 from backend.server import LENS_CLASSES, app, engine  # noqa: E402
 
@@ -45,6 +48,13 @@ def test_config_endpoint():
     cfg = client.get("/config").json()
     assert cfg["emotions"] == EMO_CLASSES
     assert set(LENS_CLASSES) | {"m0"} <= set(cfg["lenses"]) == set(LENS_DEFS)
+    assert cfg["uncertain_below"] == UNCERTAIN_CONF_THRESH
+
+
+def test_engine_takes_the_webcam_temperature_from_the_registry():
+    assert engine.webcam_t == {k: c.get("webcam_temperature", 1.0) for k, c in MODEL_REGISTRY.items()}
+    if _HAS_V7:
+        assert engine.webcam_t["best"] == WEBCAM_TEMPERATURE > 1 == engine.webcam_t["user1"]
 
 
 def test_frontend_is_served_with_no_cache():
