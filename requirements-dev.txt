@@ -2,3 +2,4 @@
 -r requirements.txt
 pytest>=8
 pyflakes>=3
+pandas>=2          # the tests import training/ modules

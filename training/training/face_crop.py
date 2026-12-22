@@ -31,6 +31,7 @@ from shared.face_align import (  # noqa: E402
     CROP_RULE_YUNET_ALIGN,
     YuNetDetector,
     align_face_5pt,
+    load_mtcnn,
     square_crop_face,
 )
 
@@ -101,7 +102,6 @@ def _run_yunet(jpgs: list[Path], raw_dir: Path, out_dir: Path, size: int, force:
 
 def _run_mtcnn(jpgs: list[Path], raw_dir: Path, out_dir: Path, size: int, margin: int, force: bool, device_arg: str | None):
     import torch
-    from facenet_pytorch import MTCNN
 
     if device_arg:
         device = torch.device(device_arg)
@@ -113,8 +113,8 @@ def _run_mtcnn(jpgs: list[Path], raw_dir: Path, out_dir: Path, size: int, margin
         device = torch.device("cpu")
     print(f"device: {device}")
 
-    mtcnn = MTCNN(image_size=size, margin=margin,
-                  post_process=False, select_largest=True, device=device)
+    mtcnn = load_mtcnn(image_size=size, margin=margin,
+                       post_process=False, select_largest=True, device=device)
 
     n_face = n_fallback = n_skip = n_err = 0
     for jpg in tqdm(jpgs, desc="cropping (mtcnn)"):

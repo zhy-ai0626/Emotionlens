@@ -188,3 +188,24 @@ class YuNetDetector:
             })
         out.sort(key=lambda d: d["score"], reverse=True)
         return out
+
+
+def load_mtcnn(**kwargs):
+    """facenet_pytorch.MTCNN(**kwargs), working on every PyTorch version.
+
+    The package ships its weights in the pre-1.6 pickle format, which
+    torch.load refuses by default since PyTorch 2.6 (weights_only=True), and
+    MTCNN offers no way to pass the flag. Those files are part of the installed
+    package, so they are trusted exactly as much as its code: the old default
+    is restored for this one constructor call and nothing else. Checkpoints of
+    this project are always loaded with weights_only=True.
+    Raises ImportError when facenet-pytorch is not installed.
+    """
+    import functools
+    from unittest import mock
+
+    import torch
+    from facenet_pytorch import MTCNN
+
+    with mock.patch.object(torch, "load", functools.partial(torch.load, weights_only=False)):
+        return MTCNN(**kwargs)

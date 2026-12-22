@@ -54,10 +54,10 @@ def macro_f1(y, p) -> float:
 
 
 def main(ckpts: list[str]) -> None:
-    from facenet_pytorch import MTCNN
+    from shared.face_align import load_mtcnn
     df = pd.read_csv(ROOT / "training" / "prelabels.csv")
     df = df[df["final_label"].isin(EMO_CLASSES)]
-    mtcnn = MTCNN(keep_all=False, post_process=False, device="cpu", min_face_size=60)
+    mtcnn = load_mtcnn(keep_all=False, post_process=False, device="cpu", min_face_size=60)
     dev = pick_device()
 
     # detect once per photo, reuse for every checkpoint

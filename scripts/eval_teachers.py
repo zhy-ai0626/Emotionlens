@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import argparse
 import gc
-import os
 import sys
 import time
 import urllib.request
@@ -43,7 +42,7 @@ from backend.engine_fer import (  # noqa: E402
     preprocess_face,
 )
 from finetune import burst_ids  # noqa: E402
-from scripts.eval_loso import ece_np, macro_f1, to_3class, webcam_frame  # noqa: E402
+from scripts.eval_loso import macro_f1, to_3class, webcam_frame  # noqa: E402
 from shared.face_align import YuNetDetector, align_face_5pt, square_crop_face  # noqa: E402
 
 RAF_INDEX = {

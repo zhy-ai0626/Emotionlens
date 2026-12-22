@@ -39,7 +39,7 @@ from backend.engine_fer import (  # noqa: E402
     preprocess_face,
 )
 from finetune import burst_ids  # noqa: E402
-from shared.face_align import YuNetDetector, align_face_5pt, square_crop_face  # noqa: E402
+from shared.face_align import YuNetDetector, align_face_5pt, load_mtcnn, square_crop_face  # noqa: E402
 
 POS_SET = {"happiness", "surprise"}
 NEU_SET = {"neutral"}
@@ -98,8 +98,7 @@ def _prepare_samples(df: pd.DataFrame) -> list[dict]:
     yunet = YuNetDetector(YUNET_MODEL_PATH) if Path(YUNET_MODEL_PATH).is_file() else None
     mtcnn = None
     try:
-        from facenet_pytorch import MTCNN
-        mtcnn = MTCNN(keep_all=True, post_process=False, device="cpu", min_face_size=MIN_FACE_PX)
+        mtcnn = load_mtcnn(keep_all=True, post_process=False, device="cpu", min_face_size=MIN_FACE_PX)
     except ImportError:
         pass
 

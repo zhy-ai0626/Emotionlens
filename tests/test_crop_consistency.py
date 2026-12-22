@@ -14,11 +14,12 @@ import pytest
 from backend.config import CROP_RULE_FACENET, CROP_RULE_LEGACY, IMG_SIZE
 from conftest import ROOT
 
-facenet = pytest.importorskip("facenet_pytorch")
+pytest.importorskip("facenet_pytorch")
 cv2 = pytest.importorskip("cv2")
 torch = pytest.importorskip("torch")
 
 from backend.engine_fer import crop_rect, load_checkpoint  # noqa: E402
+from shared.face_align import load_mtcnn  # noqa: E402
 
 SAMPLES = sorted(glob.glob(str(ROOT / "training/raw/user5/*/*.jpg")))[:10]
 
@@ -56,7 +57,7 @@ def test_serving_crop_matches_facenet_extract_face():
     from PIL import Image
     from facenet_pytorch.models.utils.detect_face import extract_face
 
-    mtcnn = facenet.MTCNN(keep_all=False, post_process=False, device="cpu")
+    mtcnn = load_mtcnn(keep_all=False, post_process=False, device="cpu")
     diffs = {CROP_RULE_FACENET: [], CROP_RULE_LEGACY: []}
     for p in SAMPLES:
         frame = _frame(p)
@@ -91,3 +92,18 @@ def test_old_checkpoint_keeps_legacy_rule_and_config_calibration(tmp_path):
                 "calibration": {"temperature": 1.3, "bias": [0.0] * 7}}, tmp_path / "new.pt")
     _, meta = load_checkpoint(tmp_path / "new.pt", "cpu")
     assert meta["crop_rule"] == CROP_RULE_FACENET and meta["calibration"]["temperature"] == 1.3
+
+
+def test_app_starts_when_mtcnn_cannot_load(monkeypatch):
+    """A broken facenet-pytorch must not stop the app: only v1/v2 need it."""
+    import backend.engine_fer as ef
+    if not (ROOT / "final_outputs" / "best.pt").exists():
+        pytest.skip("needs final_outputs/best.pt")
+
+    def broken(**_):
+        raise RuntimeError("cannot load weights")
+    monkeypatch.setattr(ef, "load_mtcnn", broken)
+    monkeypatch.setattr(ef, "MODEL_REGISTRY", {"best_v1": ef.MODEL_REGISTRY["best_v1"]})
+    engine = ef.EngineFER()
+    assert engine.detector is None and engine.yunet is not None
+    assert engine.detect_and_classify(np.zeros((480, 640, 3), np.uint8)) == ([], [])

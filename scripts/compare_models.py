@@ -28,6 +28,7 @@ from backend.config import EMO_CLASSES, MIN_FACE_PX  # noqa: E402
 from backend.engine_fer import crop_rect, load_checkpoint, pick_device, predict_batch, preprocess_face  # noqa: E402
 from eval_self import macro_f1, webcam_frame  # noqa: E402
 from finetune import burst_ids  # noqa: E402
+from shared.face_align import load_mtcnn  # noqa: E402
 
 
 def predict_all(ckpt, samples, dev):
@@ -49,13 +50,12 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
 
-    from facenet_pytorch import MTCNN
     df = pd.read_csv(ROOT / "training" / "prelabels.csv")
     df = df[df["final_label"].isin(EMO_CLASSES) & df["subject"].isin(args.subjects)].copy()
     df["burst"] = df["subject"] + "_" + burst_ids(df).astype(str)
 
     # Same detector settings as the app (backend/engine_fer.py).
-    mtcnn = MTCNN(keep_all=True, post_process=False, device="cpu", min_face_size=MIN_FACE_PX)
+    mtcnn = load_mtcnn(keep_all=True, post_process=False, device="cpu", min_face_size=MIN_FACE_PX)
     samples, rows = [], []
     for i, r in df.iterrows():
         frame = webcam_frame(ROOT / "training" / r["filepath"])
