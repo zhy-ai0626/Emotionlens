@@ -14,8 +14,10 @@ __pycache__/
 
 # Datasets — training/raw holds face photos of real people: never commit.
 training/raw/
-training/raw_face/
-training/dataset/
+# aligned / cropped faces (raw_face, raw_face_align, ...)
+training/raw_face*/
+# merged datasets, including one per LOSO fold (dataset_loso_user1, ...)
+training/dataset*/
 training/FERPlus/
 training/DATASET/
 training/training/checkpoints*/
