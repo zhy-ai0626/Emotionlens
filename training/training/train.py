@@ -17,6 +17,7 @@ import argparse
 import copy
 import io
 import json
+import os
 import random
 import sys
 import time
@@ -147,6 +148,46 @@ class _SplitDataset(EmotionDataset):
             if "subject" in self.df.columns else []
         self._soft_targets = self._build_soft_targets()
         self.check_face_files()
+
+
+def atomic_save(obj, path: Path) -> None:
+    """torch.save that never leaves a half-written file under the final name
+    (a Colab session can end at any moment)."""
+    tmp = path.with_name(path.name + ".tmp")
+    torch.save(obj, tmp)
+    os.replace(tmp, path)
+
+
+def load_resume_state(out_dir: Path, device) -> dict | None:
+    """State of an interrupted run, or None to start over: last.pt and best.pt
+    must both load, and best.pt must be the best epoch last.pt knows about."""
+    last_path, best_path = out_dir / "last.pt", out_dir / "best.pt"
+    if not last_path.exists():
+        return None
+    try:
+        st = torch.load(last_path, map_location=device, weights_only=True)
+        best = torch.load(best_path, map_location="cpu", weights_only=True)
+        want = max(st["history"], key=lambda e: e["val_score"])["epoch"]   # first maximum
+        if best["epoch"] != want:
+            raise ValueError(f"best.pt is epoch {best['epoch']}, expected {want}")
+    except Exception as e:
+        print(f"cannot resume ({type(e).__name__}: {e}) — starting over")
+        return None
+    return st
+
+
+def self_subjects_by_split(train_ds, val_ds, test_ds) -> dict[str, list[str]]:
+    """Who of the self-captured people is in which split. Stops if anybody is
+    in two of them: the test score would then not be about a new person."""
+    out = {}
+    for name, ds in (("train", train_ds), ("val", val_ds), ("test", test_ds)):
+        own = ds.df[ds.df["_src_idx"] == SOURCE_TO_IDX["self"]]
+        out[name] = sorted(own["subject"].unique().tolist()) if "subject" in own.columns else []
+    for a, b in (("train", "val"), ("train", "test"), ("val", "test")):
+        both = set(out[a]) & set(out[b])
+        if both:
+            raise ValueError(f"subjects {sorted(both)} are in both {a} and {b}")
+    return out
 
 
 def class_weights(train_ds: EmotionDataset, device, mode: str = "inv") -> torch.Tensor | None:
@@ -730,7 +771,9 @@ def main():
         val_ds = EmotionDataset(args.data_dir / "val.csv", eval_tf, face_dir=face_dir)
         test_ds = EmotionDataset(args.data_dir / "test.csv", eval_tf, face_dir=face_dir)
 
+    subjects = self_subjects_by_split(train_ds, val_ds, test_ds)
     print(f"train={len(train_ds)}  val={len(val_ds)}  test={len(test_ds)}")
+    print(f"self-captured people: {subjects}")
     print(f"train class counts: {dict(zip(CLASSES, train_ds.class_counts()))}")
     if hasattr(train_ds, "source_counts"):
         print(f"train source counts: {train_ds.source_counts()}")
@@ -798,9 +841,10 @@ def main():
     start_epoch = 1
     t0 = time.time()
 
+    zero_shot_val = zero_shot_test = None
     last_path = args.out_dir / "last.pt"
-    if args.resume and last_path.exists():
-        st = torch.load(last_path, map_location=device, weights_only=True)
+    st = load_resume_state(args.out_dir, device) if args.resume else None
+    if st is not None:
         model.load_state_dict(st["model_state"])
         if ema is not None and st.get("ema_state"):
             ema.module.load_state_dict(st["ema_state"])
@@ -811,9 +855,9 @@ def main():
         start_epoch, last_epoch = st["epoch"] + 1, st["epoch"]
         best_val, epochs_since_best = st["best_val"], st["epochs_since_best"]
         history, stopped_early = st["history"], st.get("stopped_early", False)
+        zero_shot_val, zero_shot_test = st.get("zero_shot", (None, None))
         print(f"resumed from {last_path}: epoch {st['epoch']} done, best score {best_val:.3f}")
 
-    zero_shot_val = zero_shot_test = None
     if args.init_emotieff and start_epoch == 1:
         zero_shot_val = evaluate(model, val_loader, device, tta=args.tta, amp=amp)
         zero_shot_test = evaluate(model, test_loader, device, tta=args.tta, amp=amp)
@@ -853,7 +897,7 @@ def main():
                 best_val = val_score
                 epochs_since_best = 0
                 sd = {k: v.detach().cpu() for k, v in eval_model.state_dict().items()}
-                torch.save({
+                atomic_save({
                     "model_state": sd,
                     "classes": CLASSES,
                     "epoch": epoch,
@@ -865,6 +909,8 @@ def main():
                     "crop_rule": crop_rule,
                     "backbone": args.backbone,
                     "ema": ema is not None,
+                    "self_subjects": subjects,
+                    "teachers": [t["path"] for t in teachers],
                 }, args.out_dir / "best.pt")
                 marker = "  ✓ best"
             else:
@@ -888,7 +934,7 @@ def main():
                       f"(best {args.select_metric}={best_val:.3f})")
                 stopped_early = True
 
-            torch.save({
+            atomic_save({
                 "model_state": model.state_dict(),
                 "ema_state": ema.module.state_dict() if ema is not None else None,
                 "optimizer": optimizer.state_dict(),
@@ -896,6 +942,7 @@ def main():
                 "scaler": scaler.state_dict() if scaler is not None else None,
                 "epoch": epoch, "best_val": best_val, "epochs_since_best": epochs_since_best,
                 "history": history, "stopped_early": stopped_early,
+                "zero_shot": (zero_shot_val, zero_shot_test),
             }, last_path)
             if stopped_early:
                 break
@@ -940,7 +987,7 @@ def main():
           f"ECE val {calib['ece_val_before']:.3f} -> {calib['ece_val_after']:.3f}  "
           f"test {calib['ece_test_before']:.3f} -> {calib['ece_test_after']:.3f}")
     ckpt["calibration"] = {"temperature": calib["temperature"], "bias": calib["bias"]}
-    torch.save(ckpt, ckpt_path)
+    atomic_save(ckpt, ckpt_path)
 
     out = {
         "history": history,
@@ -970,6 +1017,7 @@ def main():
                 for t in teachers
             ],
         },
+        "self_subjects": subjects,
         "crop_rule": ckpt.get("crop_rule"),
         "backbone": args.backbone,
         "best_val_score": best_val,
@@ -981,8 +1029,9 @@ def main():
         "sources": SOURCES,
         "args": {k: (str(v) if isinstance(v, Path) else v) for k, v in vars(args).items()},
     }
-    with open(args.out_dir / "history.json", "w") as f:
-        json.dump(out, f, indent=2)
+    tmp = args.out_dir / "history.json.tmp"
+    tmp.write_text(json.dumps(out, indent=2))
+    os.replace(tmp, args.out_dir / "history.json")
     print(f"\nsaved: {args.out_dir/'best.pt'}, {args.out_dir/'history.json'}")
 
 

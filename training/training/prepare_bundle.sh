@@ -5,7 +5,7 @@ set -euo pipefail
 
 TRAINING_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 REPO_ROOT="$(cd "$TRAINING_ROOT/.." && pwd)"
-OUT="/tmp/model-bundle.tar.gz"
+OUT="${1:-/tmp/model-bundle.tar.gz}"
 STAGING="$(mktemp -d)"
 trap 'rm -rf "$STAGING"' EXIT
 

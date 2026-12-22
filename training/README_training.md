@@ -81,10 +81,15 @@ python training.py eval --self-only \
 
 ## Colab notebooks
 
-The two notebooks under `training/training/` reproduce the full pipeline on
+The notebooks under `training/training/` reproduce the full pipeline on
 Colab T4 with HuggingFace dataset mirrors (no Kaggle token needed).
 They do download FER+ / RAF-DB themselves.
 
 - `training/training/colab_train.ipynb` — generic-model training (50-70 min).
+- `training/training/colab_loso.ipynb` — 6-fold leave-one-subject-out with the v4 recipe
+  (about 4 h on an L4, 9 h on a T4; resumes after a disconnect). First run
+  `prepare_bundle.sh <path>/bundle_loso_v4.tar.gz` and put the file in
+  `emotionlens_train/` on Drive. Summarize with
+  `scripts/eval_loso.py --loso-dir`; results in `final_outputs/loso_v4/`.
 - `training/training/colab_personalization.ipynb` — architecture ablation,
   leave-one-out personalization, lr ablation (1.5-2 h).
