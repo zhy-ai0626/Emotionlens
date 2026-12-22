@@ -1,63 +1,14 @@
-"""Merge human-reviewed self-captured data + FERPlus + RAF-DB into train/val/test CSVs.
+"""Merge human-reviewed self-captured data + FERPlus + RAF-DB (+ optional extra)
+into train/val/test CSVs with soft probability targets.
 
-Each data source may be used on its own; at least one must be supplied
-(self-captured data is auto-included if prelabels.csv exists).
+Output: dataset/{train,val,test}.csv
+Columns: path, label, source, subject, p_neutral, p_happiness, p_surprise,
+         p_sadness, p_anger, p_disgust, p_fear
 
-Prerequisite - FERPlus
-----------------------
-Generate the PNG files with Microsoft FERPlus' helper script:
-
-    https://github.com/microsoft/FERPlus
-    python generate_training_data.py -d <out_dir> -fer fer2013.csv -ferplus fer2013new.csv
-
-Pass <out_dir> to --ferplus-dir. Expected layout:
-
-    <out_dir>/
-        FER2013Train/   fer0000000.png ... label.csv
-        FER2013Valid/   label.csv
-        FER2013Test/    label.csv
-
-label.csv has no header; the column order is fixed as:
-    image, num_faces, neutral, happiness, surprise, sadness, anger,
-    disgust, fear, contempt, unknown, NF
-
-Prerequisite - RAF-DB
----------------------
-Pull `shuvoalok/raf-db-dataset` (or any RAF-DB basic mirror) from Kaggle,
-unzip, and expect:
-
-    <rafdb_dir>/
-        DATASET/
-            train/  1/ 2/ ... 7/ *.jpg
-            test/   1/ 2/ ... 7/ *.jpg
-
-Subdirectory names are RAF-DB's official emotion indices (contempt does
-not exist, which lines up with our 7 classes):
-    1=surprise  2=fear  3=disgust  4=happiness  5=sadness  6=anger  7=neutral
-
-RAF-DB has no official val split, so val is sampled class-stratified from
-train via --rafdb-val-frac (default 0.1).
-
-Split rules
------------
-- Self-captured: split BY SUBJECT (same person never appears in two splits)
-  to prevent identity leakage
-- FERPlus: keep its official splits
-- RAF-DB: keep its official train/test, draw val stratified from train
-
-Output: dataset/{train,val,test}.csv  columns: path, label, source, subject
-where source ∈ {self, ferplus, rafdb}
-
-Usage
------
-    # Three sources at once (recommended)
-    python merge_ferplus.py --ferplus-dir /path/to/FERPlus/data --rafdb-dir /path/to/RAF-DB
-    # RAF-DB only (+ self)
-    python merge_ferplus.py --rafdb-dir /path/to/RAF-DB
-    # FERPlus only (+ self, original behaviour)
-    python merge_ferplus.py --ferplus-dir /path/to/FERPlus/data
+For FERPlus, soft probabilities are normalized from the 10-annotator vote counts
+over the 7 active emotion classes (contempt dropped). For RAF-DB / self / extra,
+soft targets are one-hot.
 """
-
 from __future__ import annotations
 
 import argparse
@@ -71,10 +22,13 @@ ROOT = Path(__file__).parent
 PRELABELS = ROOT / "prelabels.csv"
 OUT_DIR = ROOT / "dataset"
 
-FERPLUS_CLASSES = [
+CLASSES_7 = [
     "neutral", "happiness", "surprise", "sadness",
-    "anger", "disgust", "fear", "contempt",
+    "anger", "disgust", "fear",
 ]
+PROB_COLS = [f"p_{c}" for c in CLASSES_7]
+
+FERPLUS_CLASSES = CLASSES_7 + ["contempt"]
 SPLIT_MAP = {
     "FER2013Train": "train",
     "FER2013Valid": "val",
@@ -87,7 +41,6 @@ LABEL_CSV_COLS = [
     "unknown", "NF",
 ]
 
-# RAF-DB basic official label index -> emotion name
 RAFDB_INDEX_TO_LABEL = {
     1: "surprise",
     2: "fear",
@@ -97,11 +50,9 @@ RAFDB_INDEX_TO_LABEL = {
     6: "anger",
     7: "neutral",
 }
-RAFDB_IMG_EXTS = {".jpg", ".jpeg", ".png"}
+IMG_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
 
-# Locked self-captured subject -> split map, shared with training/train.py
-# (val=user1 covers all 7 classes; test=user5 is held out; new members
-# default to train). Single copy: self_subject_split.json.
+
 def _load_subject_split() -> dict[str, str]:
     with open(ROOT / "self_subject_split.json", encoding="utf-8") as f:
         return {k: v for k, v in json.load(f).items() if not k.startswith("_")}
@@ -110,8 +61,25 @@ def _load_subject_split() -> dict[str, str]:
 SELF_SUBJECT_SPLIT: dict[str, str] = _load_subject_split()
 
 
-def load_ferplus(ferplus_dir: Path) -> pd.DataFrame:
+def _one_hot_probs(labels: pd.Series) -> np.ndarray:
+    idx = {c: i for i, c in enumerate(CLASSES_7)}
+    arr = np.zeros((len(labels), len(CLASSES_7)), dtype=np.float32)
+    for row_i, lbl in enumerate(labels):
+        if lbl in idx:
+            arr[row_i, idx[lbl]] = 1.0
+    return arr
+
+
+def _attach_one_hot(df: pd.DataFrame) -> pd.DataFrame:
+    arr = _one_hot_probs(df["label"])
+    for i, col in enumerate(PROB_COLS):
+        df[col] = arr[:, i]
+    return df
+
+
+def load_ferplus(ferplus_dir: Path, min_votes: int = 1) -> pd.DataFrame:
     rows = []
+    cols_out = ["path", "label", "split", "subject", "source", *PROB_COLS]
     for sub, split in SPLIT_MAP.items():
         d = ferplus_dir / sub
         label_csv = d / "label.csv"
@@ -120,25 +88,32 @@ def load_ferplus(ferplus_dir: Path) -> pd.DataFrame:
             continue
         df = pd.read_csv(label_csv, header=None, names=LABEL_CSV_COLS)
 
-        votes = df[FERPLUS_CLASSES].to_numpy()
-        unk = df[["unknown", "NF"]].to_numpy().sum(axis=1)
-        keep = votes.sum(axis=1) > unk
-        df = df[keep].copy()
+        votes_8 = df[FERPLUS_CLASSES].to_numpy(dtype=np.float64)
+        unk = df[["unknown", "NF"]].to_numpy(dtype=np.float64).sum(axis=1)
+        votes_7 = df[CLASSES_7].to_numpy(dtype=np.float64)
+        votes_7_sum = votes_7.sum(axis=1)
 
-        df["label"] = [FERPLUS_CLASSES[i]
-                       for i in df[FERPLUS_CLASSES].to_numpy().argmax(axis=1)]
-        df["path"] = df["image"].apply(lambda x: str((d / x).resolve()))
+        # Keep valid non-contempt rows (matches previous filter: argmax(8) != contempt)
+        keep = (votes_8.sum(axis=1) > unk) & (votes_8.argmax(axis=1) != 7) & (votes_7_sum >= min_votes)
+        df = df[keep].copy()
+        votes_7 = votes_7[keep]
+        votes_7_sum = votes_7_sum[keep]
+
+        probs = (votes_7 / votes_7_sum[:, None]).astype(np.float32)
+        df["label"] = [CLASSES_7[i] for i in votes_7.argmax(axis=1)]
+        df["path"] = df["image"].apply(lambda x: str((d / str(x)).resolve()))
         df["split"] = split
         df["subject"] = f"ferplus_{split}"
         df["source"] = "ferplus"
-        rows.append(df[["path", "label", "split", "subject", "source"]])
+        for i, col in enumerate(PROB_COLS):
+            df[col] = probs[:, i]
+        rows.append(df[cols_out])
     if not rows:
-        return pd.DataFrame(columns=["path", "label", "split", "subject", "source"])
+        return pd.DataFrame(columns=cols_out)
     return pd.concat(rows, ignore_index=True)
 
 
 def _find_rafdb_base(rafdb_dir: Path) -> Path:
-    """The RAF-DB Kaggle mirror's train/test may live at the root or under DATASET/."""
     candidates = [
         rafdb_dir,
         rafdb_dir / "DATASET",
@@ -155,7 +130,7 @@ def _find_rafdb_base(rafdb_dir: Path) -> Path:
 
 
 def load_rafdb(rafdb_dir: Path, val_frac: float = 0.1, seed: int = 42) -> pd.DataFrame:
-    empty_cols = ["path", "label", "split", "subject", "source"]
+    empty_cols = ["path", "label", "split", "subject", "source", *PROB_COLS]
     base = _find_rafdb_base(rafdb_dir)
 
     def _scan(split_dir: Path) -> list[dict]:
@@ -165,7 +140,7 @@ def load_rafdb(rafdb_dir: Path, val_frac: float = 0.1, seed: int = 42) -> pd.Dat
             if not d.is_dir():
                 continue
             for img in sorted(d.iterdir()):
-                if img.suffix.lower() in RAFDB_IMG_EXTS:
+                if img.suffix.lower() in IMG_EXTS:
                     rows.append({"path": str(img.resolve()), "label": label})
         return rows
 
@@ -193,16 +168,56 @@ def load_rafdb(rafdb_dir: Path, val_frac: float = 0.1, seed: int = 42) -> pd.Dat
     for r in test_rows:
         out.append({**r, "split": "test", "subject": "rafdb_test", "source": "rafdb"})
 
-    df = pd.DataFrame(out, columns=empty_cols)
+    df = pd.DataFrame(out)
+    df = _attach_one_hot(df)[empty_cols]
     print(f"RAF-DB scanned: train={int((df['split']=='train').sum())}  "
           f"val={int((df['split']=='val').sum())}  "
           f"test={int((df['split']=='test').sum())}  (val_frac={val_frac})")
     return df
 
 
-def load_ours(seed: int = 42) -> pd.DataFrame:
-    _ = seed  # split uses the explicit dict above; seed kept for API stability
-    empty_cols = ["path", "label", "split", "subject", "source"]
+def load_extra_dir(extra_dir: Path) -> pd.DataFrame:
+    """Load optional extra folder-per-class dataset (e.g., AffectNet / ExpW).
+
+    Expected layout: <extra_dir>/{train,val,test}/<emotion_name>/*.(jpg|png|...)
+    or <extra_dir>/<emotion_name>/* (all treated as train).
+    """
+    cols = ["path", "label", "split", "subject", "source", *PROB_COLS]
+    rows = []
+    has_splits = any((extra_dir / sp).is_dir() for sp in ("train", "val", "test"))
+    splits = ("train", "val", "test") if has_splits else ("train",)
+    for sp in splits:
+        base = extra_dir / sp if has_splits else extra_dir
+        if not base.is_dir():
+            continue
+        for cls in CLASSES_7:
+            d = base / cls
+            if not d.is_dir():
+                continue
+            for img in sorted(d.iterdir()):
+                if img.suffix.lower() in IMG_EXTS and not img.name.startswith("._"):
+                    rows.append({
+                        "path": str(img.resolve()),
+                        "label": cls,
+                        "split": sp,
+                        "subject": f"extra_{sp}",
+                        "source": "extra",
+                    })
+    if not rows:
+        print(f"NOTE: no extra images found under {extra_dir}, skipping.")
+        return pd.DataFrame(columns=cols)
+    df = _attach_one_hot(pd.DataFrame(rows))[cols]
+    print(f"Extra scanned ({extra_dir.name}): {len(df)} images")
+    return df
+
+
+def load_ours(
+    seed: int = 42,
+    val_subject: str | None = None,
+    test_subject: str | None = None,
+) -> pd.DataFrame:
+    _ = seed
+    empty_cols = ["path", "label", "split", "subject", "source", *PROB_COLS]
     if not PRELABELS.exists():
         print("NOTE: prelabels.csv not found, self-captured data will not be included.")
         return pd.DataFrame(columns=empty_cols)
@@ -210,72 +225,91 @@ def load_ours(seed: int = 42) -> pd.DataFrame:
     if "reviewed" in df.columns and df["reviewed"].dtype != bool:
         df["reviewed"] = df["reviewed"].astype(str).str.lower() == "true"
     df = df[df["reviewed"]]
-    df = df[df["final_label"].isin(FERPLUS_CLASSES)]
+    df = df[df["final_label"].isin(CLASSES_7)]
     if df.empty:
         print("NOTE: prelabels.csv has no reviewed rows, self-captured data will not be included.")
         return pd.DataFrame(columns=empty_cols)
 
-    unknown = sorted(set(df["subject"].unique()) - SELF_SUBJECT_SPLIT.keys())
-    if unknown:
-        print(f"WARNING: subjects not registered in SELF_SUBJECT_SPLIT: {unknown}, defaulting them to train.")
+    if val_subject is not None or test_subject is not None:
+        split_map = {}
+        for s in sorted(df["subject"].unique()):
+            if test_subject and s == test_subject:
+                split_map[s] = "test"
+            elif val_subject and s == val_subject:
+                split_map[s] = "val"
+            else:
+                split_map[s] = "train"
+        mode_desc = f"override(val={val_subject}, test={test_subject})"
+    else:
+        split_map = SELF_SUBJECT_SPLIT
+        unknown = sorted(set(df["subject"].unique()) - split_map.keys())
+        if unknown:
+            print(f"WARNING: subjects not registered in SELF_SUBJECT_SPLIT: {unknown}, defaulting them to train.")
+        mode_desc = "locked map"
 
     df = df.copy()
-    # Normalize Windows-style backslashes to forward slashes for cross-platform safety
     df["filepath"] = df["filepath"].str.replace("\\", "/", regex=False)
-    df["split"] = df["subject"].map(lambda s: SELF_SUBJECT_SPLIT.get(s, "train"))
+    df["split"] = df["subject"].map(lambda s: split_map.get(s, "train"))
     df["path"] = df["filepath"].apply(lambda x: str((ROOT / x).resolve()))
     df["source"] = "self"
     df = df.rename(columns={"final_label": "label"})
+    df = _attach_one_hot(df)
 
     by_split = {sp: sorted(df[df["split"] == sp]["subject"].unique().tolist())
                 for sp in ("train", "val", "test")}
-    print(f"self-captured subject split (locked map): "
+    print(f"self-captured subject split ({mode_desc}): "
           f"train={by_split['train']}  val={by_split['val']}  test={by_split['test']}")
-    return df[["path", "label", "split", "subject", "source"]]
+    return df[empty_cols]
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(
         description="Merge self-captured data + FERPlus + RAF-DB into train/val/test CSVs"
     )
-    ap.add_argument("--ferplus-dir", type=Path, default=None,
-                    help="path to the data/ directory produced by FERPlus' "
-                         "generate_training_data.py")
-    ap.add_argument("--rafdb-dir", type=Path, default=None,
-                    help="RAF-DB root (containing DATASET/train, DATASET/test or train/test)")
-    ap.add_argument("--rafdb-val-frac", type=float, default=0.1,
-                    help="fraction of RAF-DB train sampled (stratified) as val (default 0.1)")
-    ap.add_argument("--seed", type=int, default=42,
-                    help="random seed for the self subject split and RAF-DB val sampling (default 42)")
+    ap.add_argument("--ferplus-dir", type=Path, default=None)
+    ap.add_argument("--rafdb-dir", type=Path, default=None)
+    ap.add_argument("--extra-dir", type=Path, default=None,
+                    help="optional folder-per-class extra dataset (e.g. AffectNet/ExpW)")
+    ap.add_argument("--out-dir", type=Path, default=OUT_DIR)
+    ap.add_argument("--rafdb-val-frac", type=float, default=0.1)
+    ap.add_argument("--val-subject", default=None,
+                    help="override self validation subject (for LOSO)")
+    ap.add_argument("--test-subject", default=None,
+                    help="override self test subject (for LOSO)")
+    ap.add_argument("--min-ferplus-votes", type=int, default=1,
+                    help="minimum sum of 7-class votes to keep a FER+ image (default 1)")
+    ap.add_argument("--seed", type=int, default=42)
     args = ap.parse_args()
 
-    if args.ferplus_dir is None and args.rafdb_dir is None:
-        # Self-only is allowed but worth flagging
-        print("NOTE: neither --ferplus-dir nor --rafdb-dir specified; merging self-captured only.")
+    if args.ferplus_dir is None and args.rafdb_dir is None and args.extra_dir is None:
+        print("NOTE: no public dataset flags specified; merging self-captured only.")
 
-    OUT_DIR.mkdir(exist_ok=True)
-    parts = [load_ours(args.seed)]
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    parts = [load_ours(args.seed, val_subject=args.val_subject, test_subject=args.test_subject)]
     if args.ferplus_dir is not None:
-        parts.append(load_ferplus(args.ferplus_dir))
+        parts.append(load_ferplus(args.ferplus_dir, min_votes=args.min_ferplus_votes))
     if args.rafdb_dir is not None:
-        parts.append(load_rafdb(args.rafdb_dir, val_frac=args.rafdb_val_frac,
-                                seed=args.seed))
+        parts.append(load_rafdb(args.rafdb_dir, val_frac=args.rafdb_val_frac, seed=args.seed))
+    if args.extra_dir is not None:
+        parts.append(load_extra_dir(args.extra_dir))
     combined = pd.concat(parts, ignore_index=True)
 
     if combined.empty:
-        raise RuntimeError("nothing to merge (self / FERPlus / RAF-DB are all empty).")
+        raise RuntimeError("nothing to merge (all sources empty).")
 
+    cols = ["path", "label", "source", "subject", *PROB_COLS]
     print()
     for split in ["train", "val", "test"]:
         sub = combined[combined["split"] == split]
-        path = OUT_DIR / f"{split}.csv"
-        sub[["path", "label", "source", "subject"]].to_csv(path, index=False)
+        path = args.out_dir / f"{split}.csv"
+        sub[cols].to_csv(path, index=False)
         n_self = int((sub["source"] == "self").sum())
         n_fer = int((sub["source"] == "ferplus").sum())
         n_raf = int((sub["source"] == "rafdb").sum())
+        n_ext = int((sub["source"] == "extra").sum())
         print(f"{split:>5}: total={len(sub):>6}  self={n_self:>4}  "
-              f"FERPlus={n_fer:>6}  RAF-DB={n_raf:>6}  -> {path}")
-    print("\nMerge complete. Next step: training/train.py will read dataset/{train,val,test}.csv.")
+              f"FERPlus={n_fer:>6}  RAF-DB={n_raf:>6}  extra={n_ext:>6}  -> {path}")
+    print(f"\nMerge complete -> {args.out_dir}/{{train,val,test}}.csv")
 
 
 if __name__ == "__main__":

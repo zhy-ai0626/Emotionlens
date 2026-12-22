@@ -1,14 +1,4 @@
-"""Standalone evaluator: load a checkpoint, print confusion matrices.
-
-Run this while training is still going to peek at the current best.pt
-without interrupting training. Or run after training to re-inspect.
-
-Usage:
-    python eval.py                                # default: val+test from dataset/
-    python eval.py --self-only                    # from prelabels.csv split
-    python eval.py --splits val                   # only val
-    python eval.py --ckpt checkpoints/best.pt     # explicit ckpt
-"""
+"""Standalone evaluator: load a checkpoint, print confusion matrices."""
 from __future__ import annotations
 
 import argparse
@@ -19,8 +9,13 @@ from torch.utils.data import DataLoader
 
 from dataset import CLASSES, EmotionDataset, PROJECT_ROOT
 from model import build_model
-from train import (evaluate, print_confusion, make_transforms,
-                   split_self_only, _SplitDataset)
+from train import (
+    _SplitDataset,
+    evaluate,
+    make_transforms,
+    print_confusion,
+    split_self_only,
+)
 
 
 def _pick_device(name):
@@ -37,21 +32,16 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--ckpt", type=Path,
                     default=Path(__file__).resolve().parent / "checkpoints" / "best.pt")
-    ap.add_argument("--data-dir", type=Path,
-                    default=PROJECT_ROOT / "dataset",
-                    help="dir containing train.csv/val.csv/test.csv")
-    ap.add_argument("--self-only", action="store_true",
-                    help="evaluate against prelabels.csv split instead of dataset/")
+    ap.add_argument("--data-dir", type=Path, default=PROJECT_ROOT / "dataset")
+    ap.add_argument("--self-only", action="store_true")
     ap.add_argument("--splits", nargs="+", default=["val", "test"],
-                    choices=["train", "val", "test"],
-                    help="which splits to evaluate")
+                    choices=["train", "val", "test"])
     ap.add_argument("--batch-size", type=int, default=64)
     ap.add_argument("--num-workers", type=int, default=2)
     ap.add_argument("--seed", type=int, default=42)
-    ap.add_argument("--tta", action="store_true",
-                    help="test-time aug: average over h-flip")
-    ap.add_argument("--face-crop", action="store_true",
-                    help="use raw_face/ instead of raw/")
+    ap.add_argument("--tta", action="store_true")
+    ap.add_argument("--face-crop", action="store_true")
+    ap.add_argument("--face-dir", default=None)
     ap.add_argument("--device", default=None)
     args = ap.parse_args()
 
@@ -60,12 +50,10 @@ def main():
 
     if not args.ckpt.exists():
         raise FileNotFoundError(f"{args.ckpt} not found")
-    ckpt = torch.load(args.ckpt, map_location=device)
+    ckpt = torch.load(args.ckpt, map_location="cpu", weights_only=True)
     img_size = int(ckpt.get("img_size", 224))
     _, eval_tf = make_transforms(img_size)
 
-    # Old ckpts (pre-backbone-flag) don't have "backbone" key → default to resnet18
-    # so we stay backwards compatible with the original final_outputs/best.pt.
     backbone = ckpt.get("backbone", "resnet18")
     model = build_model(num_classes=len(CLASSES), pretrained=False,
                         backbone=backbone).to(device)
@@ -76,7 +64,7 @@ def main():
           f"val_acc(saved)={val_acc_saved:.3f}  "
           f"img_size={img_size}  backbone={backbone}")
 
-    face_dir = "raw_face" if args.face_crop else None
+    face_dir = args.face_dir or ckpt.get("face_dir") or ("raw_face" if args.face_crop else None)
     if args.self_only:
         df = split_self_only(PROJECT_ROOT / "prelabels.csv", seed=args.seed)
         datasets = {s: _SplitDataset(df[df.split == s], eval_tf, face_dir=face_dir)
@@ -103,7 +91,7 @@ def main():
         res = evaluate(model, loader, device, tta=args.tta)
         print(f"\n=== {split.upper()} (n={len(ds)}) ===")
         for k, v in res.items():
-            print(f"[{k}] n={v['n']}  loss={v['loss']:.3f}  acc={v['acc']:.3f}")
+            print(f"[{k}] n={v['n']}  loss={v['loss']:.3f}  acc={v['acc']:.3f}  macroF1={v['macro_f1']:.3f}")
         for k, v in res.items():
             print()
             print_confusion(v["conf"], title=f"{split} {k} confusion")

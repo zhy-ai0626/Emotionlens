@@ -1,25 +1,17 @@
-"""Download FER+ and RAF-DB, audit them, and lay them out for merge_ferplus.py.
+"""Download FER+, RAF-DB, and AffectNet, audit them, and lay them out for merge_ferplus.py.
 
 Sources (public, no token):
   * FER2013 images: HF `Aaryan333/fer2013_train_publicTest_privateTest`
-    (official Training / PublicTest / PrivateTest splits, original row order)
-  * FER+ labels:    microsoft/FERPlus `fer2013new.csv` (10 annotator votes
-    per image, same row order as fer2013.csv)
-  * RAF-DB basic:   HF `elipaluma/RAF-DB_Kaggle` (official train / test)
+  * FER+ labels:    microsoft/FERPlus `fer2013new.csv`
+  * RAF-DB basic:   HF `elipaluma/RAF-DB_Kaggle`
+  * AffectNet-7:    HF `Mauregato/affectnet_short` (contempt dropped; val split 50/50 -> val/test)
 
-Replaces the HF mirrors used before: `deanngkl/raf-db-7emotions` has 20 471
-images where RAF-DB has 15 339 (≈5 100 extra images, all labelled neutral or
-anger), and `deanngkl/ferplus-7cls` re-split FER+ at random with one-hot labels.
-
-Audit (written to <out>/audit_report.json, the run aborts on hard failures):
-  1. per-class counts vs the official numbers
-  2. FER2013 ↔ FER+ row alignment (original label vs FER+ majority vote)
-  3. near-duplicates across splits (perceptual hash + pixel check); train
-     copies of val/test images are dropped
-  4. shortcut check: can trivial image statistics (size, brightness, contrast,
-     sharpness) predict the class? They should not beat the majority class.
-
-Usage (Colab):  python prepare_data.py --out /content
+Audit (written to <out>/audit_report.json, aborts on hard failures):
+  1. per-class counts vs the official numbers (FER+ / RAF-DB)
+  2. FER2013 <-> FER+ row alignment
+  3. near-duplicates across splits (perceptual hash + lazy pixel check); train
+     copies of val/test images are deleted
+  4. shortcut check: can trivial image statistics predict the class?
 """
 from __future__ import annotations
 
@@ -37,11 +29,11 @@ from PIL import Image
 FERPLUS_CSV = "https://raw.githubusercontent.com/microsoft/FERPlus/master/fer2013new.csv"
 FER_HF = "Aaryan333/fer2013_train_publicTest_privateTest"
 RAF_HF = "elipaluma/RAF-DB_Kaggle"
+AFFECTNET_HF = "Mauregato/affectnet_short"
 
 FER_HF_NAMES = ["anger", "disgust", "fear", "happiness", "sadness", "surprise", "neutral"]
 FERPLUS_VOTE_COLS = ["neutral", "happiness", "surprise", "sadness", "anger",
                      "disgust", "fear", "contempt", "unknown", "NF"]
-# split name in HF dataset -> (Usage in fer2013new.csv, folder merge_ferplus.py expects)
 FER_SPLITS = {"train": ("Training", "FER2013Train"),
               "publicTest": ("PublicTest", "FER2013Valid"),
               "privateTest": ("PrivateTest", "FER2013Test")}
@@ -52,6 +44,18 @@ RAF_INDEX = {1: "surprise", 2: "fear", 3: "disgust", 4: "happiness",
              5: "sadness", 6: "anger", 7: "neutral"}
 RAF_OFFICIAL = {"train": {1: 1290, 2: 281, 3: 717, 4: 4772, 5: 1982, 6: 705, 7: 2524},
                 "test": {1: 329, 2: 74, 3: 160, 4: 1185, 5: 478, 6: 162, 7: 680}}
+
+AFFECTNET_NAME_MAP = {
+    "anger": "anger",
+    "surprise": "surprise",
+    "happy": "happiness",
+    "happiness": "happiness",
+    "neutral": "neutral",
+    "fear": "fear",
+    "sad": "sadness",
+    "sadness": "sadness",
+    "disgust": "disgust",
+}
 
 
 def _to_pil(img) -> Image.Image:
@@ -70,7 +74,18 @@ def _small(img: Image.Image) -> np.ndarray:
 def _stats(img: Image.Image) -> list[float]:
     g = np.asarray(img.convert("L"), dtype=np.float32)
     lap = np.abs(np.diff(g, 2, axis=0)).mean() + np.abs(np.diff(g, 2, axis=1)).mean()
-    return [img.size[0], img.size[1], g.mean(), g.std(), lap]
+    return [float(img.size[0]), float(img.size[1]), float(g.mean()), float(g.std()), float(lap)]
+
+
+def _record(source: str, split: str, path: Path, label: str, img: Image.Image) -> dict:
+    return {
+        "source": source,
+        "split": split,
+        "path": str(path),
+        "label": label,
+        "h": _phash(img),
+        "stats": _stats(img),
+    }
 
 
 # ── FER+ ───────────────────────────────────────────────────────
@@ -100,9 +115,9 @@ def prepare_ferplus(out: Path, report: dict, records: list) -> None:
         d = out / "FERPlus" / "data" / folder
         d.mkdir(parents=True, exist_ok=True)
         label_rows, kept = [], Counter()
-        for i, (ex, lab) in enumerate(zip(imgs, labels)):
+        for ex, lab in zip(imgs, labels):
             name = lab["Image name"].strip()
-            if not name:                       # FER+ excluded this image
+            if not name:
                 continue
             votes = [int(lab[c]) for c in FERPLUS_VOTE_COLS]
             emo_votes = votes[:7]
@@ -110,11 +125,12 @@ def prepare_ferplus(out: Path, report: dict, records: list) -> None:
                 total += 1
                 agree += FER_HF_NAMES[ex["label"]] == FERPLUS_VOTE_COLS[int(np.argmax(emo_votes))]
             img = _to_pil(ex["image"]).convert("RGB")
-            img.save(d / name)
+            p = d / name
+            img.save(p)
             label_rows.append([name, 1, *votes])
-            kept[FERPLUS_VOTE_COLS[int(np.argmax(votes[:8]))]] += 1
-            records.append({"source": "ferplus", "split": hf_split, "path": str(d / name),
-                            "label": FERPLUS_VOTE_COLS[int(np.argmax(votes[:8]))], "img": img})
+            lbl = FERPLUS_VOTE_COLS[int(np.argmax(votes[:8]))]
+            kept[lbl] += 1
+            records.append(_record("ferplus", hf_split, p, lbl, img))
         with open(d / "label.csv", "w", newline="") as f:
             csv.writer(f).writerows(label_rows)
         rep["splits"][folder] = {"images": len(label_rows), "majority_label_counts": dict(kept)}
@@ -122,8 +138,6 @@ def prepare_ferplus(out: Path, report: dict, records: list) -> None:
 
     rep["fer2013_vs_ferplus_agreement"] = round(agree / max(total, 1), 4)
     print(f"  FER2013 label vs FER+ majority agreement: {rep['fer2013_vs_ferplus_agreement']:.1%}")
-    # Published FER+ relabelling changes ~25-30% of labels; a misaligned join
-    # would agree only at chance level (~20%).
     if rep["fer2013_vs_ferplus_agreement"] < 0.55:
         raise SystemExit("FER2013 and FER+ rows look misaligned — aborting")
 
@@ -149,33 +163,89 @@ def prepare_rafdb(out: Path, report: dict, records: list) -> None:
             p = out / "DATASET" / split / str(int(ex["label"])) / f"raf_{split}_{i:05d}.jpg"
             img = _to_pil(ex["image"]).convert("RGB")
             img.save(p, quality=95)
-            records.append({"source": "rafdb", "split": split, "path": str(p),
-                            "label": RAF_INDEX[int(ex["label"])], "img": img})
+            records.append(_record("rafdb", split, p, RAF_INDEX[int(ex["label"])], img))
         print(f"  {split}: {sum(counts.values())} images, per-class match official: "
               f"{rep[f'{split}_matches_official']}")
 
 
+# ── AffectNet (7-class subset) ─────────────────────────────────
+def prepare_affectnet(out: Path, report: dict, records: list, seed: int = 42) -> None:
+    from datasets import load_dataset
+    print(f"downloading {AFFECTNET_HF} …")
+    ds = load_dataset(AFFECTNET_HF)
+    rep = report["affectnet"] = {}
+    names = ds["train"].features["label"].names
+
+    def _save_split(rows_iter, split_name: str, indices: list[int] | None = None) -> Counter:
+        counts = Counter()
+        for cls in set(AFFECTNET_NAME_MAP.values()):
+            (out / "AffectNet" / split_name / cls).mkdir(parents=True, exist_ok=True)
+        seq = enumerate(rows_iter) if indices is None else ((idx, rows_iter[idx]) for idx in indices)
+        for i, ex in seq:
+            raw_lbl = names[int(ex["label"])].lower()
+            lbl = AFFECTNET_NAME_MAP.get(raw_lbl)
+            if lbl is None:  # contempt dropped
+                continue
+            p = out / "AffectNet" / split_name / lbl / f"aff_{split_name}_{i:05d}.jpg"
+            img = _to_pil(ex["image"]).convert("RGB")
+            img.save(p, quality=95)
+            counts[lbl] += 1
+            records.append(_record("affectnet", split_name, p, lbl, img))
+        return counts
+
+    tr_counts = _save_split(ds["train"], "train")
+    rep["train_counts"] = dict(tr_counts)
+
+    # Split HF val 50/50 stratified by class -> val / test
+    rng = np.random.default_rng(seed)
+    val_labels = np.array(ds["val"]["label"])
+    val_idx, test_idx = [], []
+    for cls_id in np.unique(val_labels):
+        rows = np.where(val_labels == cls_id)[0].copy()
+        rng.shuffle(rows)
+        half = len(rows) // 2
+        val_idx.extend(rows[:half].tolist())
+        test_idx.extend(rows[half:].tolist())
+
+    val_counts = _save_split(ds["val"], "val", sorted(val_idx))
+    test_counts = _save_split(ds["val"], "test", sorted(test_idx))
+    rep["val_counts"] = dict(val_counts)
+    rep["test_counts"] = dict(test_counts)
+    print(f"  AffectNet: train={sum(tr_counts.values())}  val={sum(val_counts.values())}  "
+          f"test={sum(test_counts.values())}")
+
+
 # ── audit ──────────────────────────────────────────────────────
 def dedupe(records: list, report: dict) -> None:
-    """Drop training images that are near-copies of a val/test image."""
+    """Drop training images that are near-copies of any val/test image."""
     print("hashing for near-duplicates …")
     by_hash = defaultdict(list)
     for r in records:
-        r["h"] = _phash(r["img"])
         by_hash[r["h"]].append(r)
+
     removed = Counter()
+    small_cache: dict[str, np.ndarray] = {}
+
+    def _get_small(path: str) -> np.ndarray:
+        if path not in small_cache:
+            with Image.open(path) as im:
+                small_cache[path] = _small(im)
+        return small_cache[path]
+
     for group in by_hash.values():
-        held = [r for r in group if r["split"] not in ("train",)]
+        held = [r for r in group if r["split"] != "train"]
         if not held:
             continue
-        for r in group:
-            if r["split"] != "train":
-                continue
-            if any(np.abs(_small(r["img"]) - _small(h["img"])).mean() < 3 for h in held):
+        trains = [r for r in group if r["split"] == "train"]
+        if not trains:
+            continue
+        for r in trains:
+            sr = _get_small(r["path"])
+            if any(np.abs(sr - _get_small(h["path"])).mean() < 3 for h in held):
                 Path(r["path"]).unlink(missing_ok=True)
                 removed[r["source"]] += 1
                 r["removed"] = True
-    # FER+: drop removed rows from label.csv too
+
     ferdir = {}
     for r in records:
         if r["source"] == "ferplus" and r.get("removed"):
@@ -193,13 +263,19 @@ def shortcut_check(records: list, report: dict) -> None:
     from sklearn.linear_model import LogisticRegression
     from sklearn.model_selection import cross_val_score
     out = {}
-    for src in ("ferplus", "rafdb"):
+    for src in ("ferplus", "rafdb", "affectnet"):
         rs = [r for r in records if r["source"] == src and not r.get("removed")]
-        X = np.array([_stats(r["img"]) for r in rs])
+        if not rs:
+            continue
+        X = np.array([r["stats"] for r in rs], dtype=np.float32)
         y = np.array([r["label"] for r in rs])
         majority = Counter(y).most_common(1)[0][1] / len(y)
-        acc = cross_val_score(LogisticRegression(max_iter=2000), (X - X.mean(0)) / (X.std(0) + 1e-6),
-                              y, cv=3).mean()
+        acc = cross_val_score(
+            LogisticRegression(max_iter=2000),
+            (X - X.mean(0)) / (X.std(0) + 1e-6),
+            y,
+            cv=3,
+        ).mean()
         out[src] = {"stats_classifier_acc": round(float(acc), 4), "majority_baseline": round(majority, 4)}
         flag = "  ⚠ possible shortcut" if acc > majority + 0.05 else ""
         print(f"  {src}: trivial-stats classifier {acc:.3f} vs majority {majority:.3f}{flag}")
@@ -211,6 +287,8 @@ def main():
     ap.add_argument("--out", type=Path, default=Path("/content"))
     ap.add_argument("--skip-ferplus", action="store_true")
     ap.add_argument("--skip-rafdb", action="store_true")
+    ap.add_argument("--skip-affectnet", action="store_true")
+    ap.add_argument("--seed", type=int, default=42)
     args = ap.parse_args()
 
     report, records = {}, []
@@ -218,6 +296,8 @@ def main():
         prepare_ferplus(args.out, report, records)
     if not args.skip_rafdb:
         prepare_rafdb(args.out, report, records)
+    if not args.skip_affectnet:
+        prepare_affectnet(args.out, report, records, seed=args.seed)
     dedupe(records, report)
     shortcut_check(records, report)
     (args.out / "audit_report.json").write_text(json.dumps(report, indent=2))

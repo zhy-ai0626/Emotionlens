@@ -2,31 +2,16 @@
 
 Reads either:
   - dataset/{train,val,test}.csv (produced by merge_ferplus.py): columns
-    path, label, source, subject — `path` is absolute, `source` ∈ {self, ferplus}.
-  - prelabels.csv (root): fallback for self-only training (no FERPlus).
-    Columns: filepath, subject, mode, capture_label, predicted_label,
-    final_label, reviewed. Filepaths are relative to PROJECT_ROOT;
-    `source` defaults to "self" since this CSV only holds self-captured data.
+    path, label, source, subject, and optional p_<class> soft probability columns.
+  - prelabels.csv (root): fallback for self-only training.
 
-All images are loaded as RGB and passed through the provided transform.
-Rows with label == "contempt" (or any label outside CLASSES) are dropped.
-
-__getitem__ returns (img, label_idx, source_idx) so evaluate() can break
-metrics down by source.
-
-Pass face_dir="raw_face" to swap any "raw/" segment in the resolved path
-to face_dir (typically the MTCNN-cropped mirror produced by face_crop.py).
-Has no effect on FERPlus / RAF-DB paths (no "raw" segment), so face-crop is
-self-only by design.
-
-A missing face-crop file is an ERROR (raised when the dataset is built).
-It used to fall back to the raw image silently, which let a whole training
-run use uncropped self images without anyone noticing.
+__getitem__ returns (img, label_idx, soft_target, source_idx).
 """
 from __future__ import annotations
 
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import torch
 from PIL import Image
@@ -35,17 +20,18 @@ from torch.utils.data import Dataset
 CLASSES = [
     "neutral", "happiness", "surprise", "sadness",
     "anger", "disgust", "fear",
-]  # contempt dropped — see improvement E in CLOUD.md / README
+]
 CLASS_TO_IDX = {c: i for i, c in enumerate(CLASSES)}
+PROB_COLS = [f"p_{c}" for c in CLASSES]
 
-SOURCES = ["self", "ferplus", "rafdb", "unknown"]
+SOURCES = ["self", "ferplus", "rafdb", "extra", "unknown"]
 SOURCE_TO_IDX = {s: i for i, s in enumerate(SOURCES)}
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 
 class EmotionDataset(Dataset):
-    """Loads (image_tensor, label_idx, source_idx) tuples."""
+    """Loads (image_tensor, label_idx, soft_target_tensor, source_idx) tuples."""
 
     def __init__(self, csv_path: Path, transform=None, face_dir: str | None = None):
         df = pd.read_csv(csv_path)
@@ -77,7 +63,24 @@ class EmotionDataset(Dataset):
         self.face_dir = face_dir
         self.subjects = sorted(self.df["subject"].unique().tolist()) \
             if "subject" in self.df.columns else []
+        self._soft_targets = self._build_soft_targets()
         self.check_face_files()
+
+    def _build_soft_targets(self) -> np.ndarray:
+        n = len(self.df)
+        if all(c in self.df.columns for c in PROB_COLS):
+            arr = self.df[PROB_COLS].to_numpy(dtype=np.float32)
+            row_sum = arr.sum(axis=1, keepdims=True)
+            valid = row_sum[:, 0] > 0
+            out = np.zeros((n, len(CLASSES)), dtype=np.float32)
+            out[valid] = arr[valid] / row_sum[valid]
+            for i in np.where(~valid)[0]:
+                out[i, CLASS_TO_IDX[self.df.iloc[i][self.label_col]]] = 1.0
+            return out
+        out = np.zeros((n, len(CLASSES)), dtype=np.float32)
+        for i, lbl in enumerate(self.df[self.label_col]):
+            out[i, CLASS_TO_IDX[lbl]] = 1.0
+        return out
 
     def check_face_files(self) -> None:
         """Raise if face_dir is set and any raw/ image has no face crop."""
@@ -100,15 +103,17 @@ class EmotionDataset(Dataset):
             for i, part in enumerate(parts):
                 if part == "raw":
                     parts[i] = self.face_dir
-                    return Path(*parts)   # only swap first match; no fallback
+                    return Path(*parts)
         return raw_path
 
-    def __getitem__(self, idx: int) -> tuple[torch.Tensor, int, int]:
+    def __getitem__(self, idx: int) -> tuple[torch.Tensor, int, torch.Tensor, int]:
         row = self.df.iloc[idx]
         img = Image.open(self._resolve(row[self.path_col])).convert("RGB")
         if self.transform is not None:
             img = self.transform(img)
-        return img, CLASS_TO_IDX[row[self.label_col]], int(row["_src_idx"])
+        label_idx = CLASS_TO_IDX[row[self.label_col]]
+        soft_target = torch.from_numpy(self._soft_targets[idx])
+        return img, label_idx, soft_target, int(row["_src_idx"])
 
     def class_counts(self) -> list[int]:
         counts = self.df[self.label_col].value_counts().to_dict()
