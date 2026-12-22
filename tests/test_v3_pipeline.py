@@ -120,24 +120,10 @@ def test_tracker_update_logits_produces_normalized_probs():
     assert int(np.argmax(probs)) == 1
 
 
-def test_neutral_calibrator_and_tta():
+def test_tta_averages_the_mirrored_logits():
     pytest.importorskip("cv2")
-    from backend.engine_fer import NeutralCalibrator, predict_logits
+    from backend.engine_fer import predict_logits
 
-    nc = NeutralCalibrator(alpha=0.8, target_samples=5)
-    nc.start(now=0.0)
-    resting = np.array([1.0, 0.1, 0.1, 0.2, 0.2, 2.1, 0.1], dtype=np.float32)  # resting face triggers disgust
-    done = False
-    for i in range(5):
-        done = nc.observe(resting, now=i * 0.1)
-    assert done is True
-    adj = nc.apply(resting)
-    assert int(np.argmax(adj)) == 0  # corrected back to neutral
-    nc.clear()
-    assert nc.state_dict()["status"] == "idle"
-    assert np.allclose(nc.apply(resting), resting)
-
-    # Verify TTA averages original + horizontally flipped logits
     m = torch.nn.Sequential(
         torch.nn.Flatten(),
         torch.nn.Linear(3 * 16 * 16, 7),

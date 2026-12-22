@@ -34,7 +34,7 @@ export default {
               <div class="risk-meter__fill" data-ref="riskFill"></div>
             </div>
             <div class="alarm-indicator" data-ref="alarm" role="status">All clear</div>
-            <p class="codered-threat">Alerts fire on a sudden rise in anger or arousal, or when it stays high.</p>
+            <p class="codered-threat">Alerts fire when anger, disgust or fear rises suddenly or stays high. Uncertain readings are ignored.</p>
           </div>
         </div>
         <div data-ref="legend"></div>

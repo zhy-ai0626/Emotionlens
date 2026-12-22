@@ -11,12 +11,16 @@ Client → server messages
   {"type":"set_focus", track_id}       focus one face (null = none)
   {"type":"set_compare_personalized", key}     m7 column
   {"type":"resync"}                    client lost a timeline delta
+  {"type":"calibrate_neutral", action}  start (the focused person, else the
+                         largest face) / cancel (keep the old baseline) / clear
 
 Server → client messages
   {"type":"result", ts, server_ts, faces, mode, mode_output, frame_width,
    frame_height, model_key}           one per processed frame
   {"type":"dropped", ts}              a frame that was skipped (newer one queued)
   {"type":"model_changed", key, label} / {"type":"model_error", key, error}
+  {"type":"neutral_calib", status, progress, samples, error}
+                                      sent whenever it changes
 """
 import asyncio
 import base64
@@ -85,6 +89,9 @@ LENS_CLASSES = {
 # Lenses that follow one person: when a face is focused they only see it.
 # (m1 sees nothing at all without a focus — the client picks one at Start.)
 _FOCUSED_LENSES = ("m1", "m4", "m5")
+# Lenses that record a session: the neutral baseline must not change while one
+# of them runs, or a single result would mix two scales.
+_RECORDING_LENSES = ("m1", "m4", "m6")
 
 
 # ── HTTP ───────────────────────────────────────────────────────
@@ -124,14 +131,15 @@ async def _run_inference(fn, *args):
     return await loop.run_in_executor(_INFER_POOL, fn, *args)
 
 
-def _decode_and_detect(jpeg: bytes, tracker, model_key, neutral_calibrator=None):
+def _decode_and_detect(jpeg: bytes, tracker, model_key, calibrator, ts):
     """Worker-thread job: JPEG decode + detection + classification.
     Decoding here (not in the receive loop) means frames that get dropped
     from the queue are never decoded at all."""
     img = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
     if img is None:
         return None, []
-    return img, engine.process_frame(img, tracker, model_key, neutral_calibrator=neutral_calibrator)
+    return img, engine.process_frame(img, tracker, model_key,
+                                     neutral_calibrator=calibrator, ts=ts)
 
 
 async def _finalize(lens):
@@ -154,10 +162,18 @@ async def websocket_endpoint(websocket: WebSocket):
     current_mode = "m0"
     focus_track_id = None
     tracker = FaceTracker()
-    neutral_calibrator = NeutralCalibrator()
+    calibrator = NeutralCalibrator()
+    calib_sent = calibrator.state_dict()
     model_key = engine.default_key
     deltas = DeltaState()            # see backend/delta.py
     frame_queue: asyncio.Queue = asyncio.Queue(maxsize=1)   # newest frame only
+
+    async def send_calib(force=False):
+        nonlocal calib_sent
+        state = calibrator.state_dict()
+        if force or state != calib_sent:
+            calib_sent = state
+            await websocket.send_json({"type": "neutral_calib", **state})
 
     async def enqueue_frame(jpeg: bytes, client_ts):
         """Keep only the newest frame. Every frame the client sent gets
@@ -207,12 +223,9 @@ async def websocket_endpoint(websocket: WebSocket):
             ts, client_ts, jpeg, mode = await frame_queue.get()
             try:
                 active_key = model_key
-                was_collecting = neutral_calibrator.collecting
                 img, faces = await _run_inference(
-                    _decode_and_detect, jpeg, tracker, active_key, neutral_calibrator
-                )
-                if was_collecting:
-                    await websocket.send_json({"type": "neutral_calib", **neutral_calibrator.state_dict()})
+                    _decode_and_detect, jpeg, tracker, active_key, calibrator, ts)
+                await send_calib()
                 if img is None:   # undecodable frame: ack it so the client moves on
                     await websocket.send_json({"type": "dropped", "ts": client_ts})
                     continue
@@ -259,6 +272,10 @@ async def websocket_endpoint(websocket: WebSocket):
             if kind == "control":                   # start / stop / reset
                 lens = lenses.get(data.get("mode", current_mode))
                 if lens is not None:
+                    if (data.get("action") == "start" and lens.id in _RECORDING_LENSES
+                            and calibrator.collecting):
+                        await _run_inference(calibrator.cancel, "interrupted")
+                        await send_calib()
                     lens.handle_control(data.get("action", ""), data.get("duration"))
 
             elif kind == "set_model":               # this connection only
@@ -272,8 +289,8 @@ async def websocket_endpoint(websocket: WebSocket):
                         # using the old one on the worker thread; IDs continue
                         # so a stale focus id can't hit a new face.
                         tracker = FaceTracker(start_id=tracker.next_id)
-                        neutral_calibrator.clear()
-                        await websocket.send_json({"type": "neutral_calib", **neutral_calibrator.state_dict()})
+                        calibrator = NeutralCalibrator()   # offsets are per model
+                        await send_calib()
                     await websocket.send_json(
                         {"type": "model_changed", "key": model_key, "label": label})
                 except ValueError as e:
@@ -300,12 +317,19 @@ async def websocket_endpoint(websocket: WebSocket):
                     lenses["m7"].set_personalized(key)
 
             elif kind == "calibrate_neutral":
+                # On the worker thread, so it can't interleave with a frame.
                 act = data.get("action", "start")
+                if act != "cancel" and any(lenses[m].state == "running" for m in _RECORDING_LENSES):
+                    await websocket.send_json(
+                        {"type": "neutral_calib", **calibrator.state_dict(), "error": "recording"})
+                    continue
                 if act == "start":
-                    neutral_calibrator.start()
+                    await _run_inference(calibrator.start, focus_track_id)
+                elif act == "cancel":
+                    await _run_inference(calibrator.cancel)
                 elif act == "clear":
-                    neutral_calibrator.clear()
-                await websocket.send_json({"type": "neutral_calib", **neutral_calibrator.state_dict()})
+                    await _run_inference(calibrator.clear)
+                await send_calib(force=True)
 
             elif kind == "frame":                   # legacy base64 text frame
                 try:

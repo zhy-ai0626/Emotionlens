@@ -135,11 +135,12 @@
       </section>
       <section class="drawer__section">
         <h3 class="field-label">Neutral baseline</h3>
-        <div style="display:flex;gap:8px;align-items:center;margin-bottom:6px;">
-          <button class="btn btn--ghost" type="button" id="calib-neutral-btn">Calibrate neutral (3s)</button>
-          <button class="btn btn--ghost" type="button" id="calib-neutral-clear" hidden>Reset</button>
+        <div class="drawer__actions">
+          <button class="btn btn--ghost" type="button" id="calib-start" aria-describedby="calib-status">Calibrate neutral face</button>
+          <button class="btn btn--ghost" type="button" id="calib-reset" hidden>Reset</button>
         </div>
-        <p class="field-help" id="calib-neutral-status">Not calibrated — hold a relaxed neutral face for 3s to reduce personal resting-face bias.</p>
+        <progress class="drawer__progress" id="calib-progress" max="1" value="0" aria-label="Calibration progress" hidden></progress>
+        <p class="field-help" id="calib-status" role="status"></p>
       </section>
       <section class="drawer__section">
         <h3 class="field-label">Performance</h3>

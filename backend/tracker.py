@@ -47,6 +47,14 @@ class FaceTracker:
     def reset(self):
         self._tracks = []
 
+    def reading(self, track_id):
+        """(smoothed logits, newest logits or None if unmatched this frame) of
+        a track fed by update_logits; None when the track is gone."""
+        for t in self._tracks:
+            if t['id'] == track_id and t['logits'] is not None:
+                return t['logits'], (t['raw'] if t['miss'] == 0 else None)
+        return None
+
     def _step(self, raw_rects, raw_vecs, is_logits: bool):
         a = EMA_GAMMA
         used_det, used_trk = set(), set()
@@ -71,6 +79,7 @@ class FaceTracker:
                         t['logits'] = vec.copy()
                     else:
                         t['logits'] = a * vec + (1 - a) * t['logits']
+                    t['raw'] = vec
                     t['probs'] = _softmax(t['logits'])
                 else:
                     t['probs'] = a * vec + (1 - a) * t['probs']
@@ -96,6 +105,7 @@ class FaceTracker:
                     'rf': [float(v) for v in r],
                     'ri': list(r),
                     'logits': vec if is_logits else None,
+                    'raw': vec if is_logits else None,
                     'probs': _softmax(vec) if is_logits else vec,
                     'hits': 1, 'miss': 0, 'ok': False,
                 })

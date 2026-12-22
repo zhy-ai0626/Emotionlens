@@ -2,7 +2,10 @@
 import time
 import random
 from backend.lenses import BaseLens
-from backend.config import EMO_CLASSES, L5_HIT_THRESHOLD, L5_TIME_PER_TARGET, L5_TOTAL_ROUNDS, L5_TOTAL_TIME, L5_MAX_SCORE, L5_SCORE_MULTIPLIER
+from backend.config import (
+    L5_HIT_THRESHOLD, L5_MAX_SCORE, L5_SCORE_MULTIPLIER, L5_TARGETS,
+    L5_TIME_PER_TARGET, L5_TOTAL_ROUNDS, L5_TOTAL_TIME,
+)
 
 
 class MimicGameLens(BaseLens):
@@ -32,17 +35,14 @@ class MimicGameLens(BaseLens):
         self._on_start()
 
     def _pick_new_target(self, now: float):
-        """Pick a random target emotion (not neutral, not same as current)."""
+        """Pick a random target from L5_TARGETS, different from the current one."""
         # Stop before overshooting: last displayed round == L5_TOTAL_ROUNDS.
         if self._round >= L5_TOTAL_ROUNDS or self.elapsed >= L5_TOTAL_TIME:
             self._game_over = True
             self.state = "done"
             return
 
-        candidates = [e for e in EMO_CLASSES if e not in ("neutral", self._target)]
-        if not candidates:
-            candidates = [e for e in EMO_CLASSES if e != "neutral"]
-        self._target = random.choice(candidates)
+        self._target = random.choice([e for e in L5_TARGETS if e != self._target])
         self._target_ts = now
         self._round += 1
 

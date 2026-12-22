@@ -323,6 +323,8 @@ button:not(:disabled), select:not(:disabled) { cursor: pointer; }
 .drawer__body { display: flex; flex-direction: column; }
 .drawer__section { display: flex; flex-direction: column; gap: 8px; padding: 18px 20px; border-bottom: 1px solid var(--rule); }
 .field-label { color: var(--text); font-size: var(--fs-md); font-weight: 600; }
+.drawer__actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.drawer__progress { width: 100%; height: 4px; accent-color: var(--accent); }
 .field-help { color: var(--text-dim); font-size: var(--fs-sm); line-height: 1.5; max-width: 60ch; }
 .select {
   width: 100%;

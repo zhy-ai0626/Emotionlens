@@ -12,6 +12,7 @@
      js/focus.js        which face is followed (+ "out of view" timeout)
      js/sidebar.js      dominant reading + emotion channels
      js/models.js       model list + model picker (settings drawer)
+     js/calibration.js  neutral-baseline controls (settings drawer)
      js/charts.js       Chart.js wrappers (throttled, themed, offline-safe)
      js/lenses/*.js     one panel component per backend lens
      js/lenses/index.js views: what the navigation offers (core / More)
@@ -26,6 +27,7 @@ import { Overlay } from './js/overlay.js';
 import { Focus } from './js/focus.js';
 import { Sidebar } from './js/sidebar.js';
 import { ModelPicker } from './js/models.js';
+import { CalibrationControl } from './js/calibration.js';
 import { setText, setHidden, warnLimited } from './js/dom.js';
 import { LENSES, VIEWS, DEFAULT_VIEW, viewOfMode } from './js/lenses/index.js';
 
@@ -57,6 +59,7 @@ const camera = new Camera($('webcam'));
 let overlay = null;
 let sidebar = null;
 let picker = null;
+let calibration = null;
 let lensView = null;   // the mounted lens panel
 
 /* What lens panels may use (see the contract in js/lenses/shared.js). */
@@ -105,6 +108,7 @@ function render() {
   }
   const busy = !!lensView?.isBusy?.(out);
   picker.setLocked(busy);
+  calibration.setLocked(busy);
   renderVariantSwitch(busy);
 }
 
@@ -275,35 +279,6 @@ function initSettings() {
   });
   $('settings-close').addEventListener('click', () => dialog.close());
   dialog.addEventListener('click', (e) => { if (e.target === dialog) dialog.close(); });   // backdrop
-  $('calib-neutral-btn')?.addEventListener('click', () => {
-    send({ type: 'calibrate_neutral', action: 'start' });
-  });
-  $('calib-neutral-clear')?.addEventListener('click', () => {
-    send({ type: 'calibrate_neutral', action: 'clear' });
-  });
-}
-
-function updateNeutralCalib(msg) {
-  const btn = $('calib-neutral-btn');
-  const clr = $('calib-neutral-clear');
-  const txt = $('calib-neutral-status');
-  if (!btn || !txt) return;
-  if (msg.status === 'collecting') {
-    btn.disabled = true;
-    btn.textContent = `Calibrating… ${Math.round((msg.progress || 0) * 100)}%`;
-    setHidden(clr, true);
-    setText(txt, 'Hold a relaxed neutral face for ~3 seconds…');
-  } else if (msg.status === 'active') {
-    btn.disabled = false;
-    btn.textContent = 'Recalibrate neutral (3s)';
-    setHidden(clr, false);
-    setText(txt, `Calibrated (${msg.samples || 0} resting frames applied).`);
-  } else {
-    btn.disabled = false;
-    btn.textContent = 'Calibrate neutral (3s)';
-    setHidden(clr, true);
-    setText(txt, 'Not calibrated — hold a relaxed neutral face for 3s to reduce personal resting-face bias.');
-  }
 }
 
 /* ═══════════════ Server messages ═══════════════ */
@@ -323,14 +298,14 @@ function onClose() {
   state.connected = false;
   state.faces = [];              // don't leave frozen reticles over the live video
   setConnection(false, 'Reconnecting…');
-  updateNeutralCalib({ status: 'idle' });
+  calibration.update();          // the baseline lived in that connection
   scheduleRender();
 }
 
 function onMessage(msg) {
   switch (msg.type) {
     case 'result': onResult(msg); break;
-    case 'neutral_calib': updateNeutralCalib(msg); break;
+    case 'neutral_calib': calibration.update(msg); break;
     case 'model_changed':
       if (picker.handleChanged(msg)) {
         focus.clear();           // new model = new tracker = new track IDs
@@ -449,6 +424,7 @@ async function init() {
   sidebar = new Sidebar();
   picker = new ModelPicker($('model-select'), send);
   picker.init();
+  calibration = new CalibrationControl(send, () => camera.ready);
 
   initNav();
   initSettings();
@@ -458,6 +434,7 @@ async function init() {
   $('webcam').addEventListener('resize', applyVideoSize);   // e.g. phone rotation
   camera.onEnded = () => {
     $('camera-wrapper').classList.remove('is-live');
+    calibration.cameraEnded();
     showCameraMessage(describeCameraError({ name: 'CameraEndedError' }), { retry: true });
   };
   updateShareHint();

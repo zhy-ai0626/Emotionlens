@@ -52,8 +52,13 @@ YUNET_MODEL_PATH = os.path.abspath(
 )
 USE_TTA = os.getenv("EMO_TTA", "1").lower() not in ("0", "false", "no")
 UNCERTAIN_CONF_THRESH = 0.45
-NEUTRAL_CALIB_ALPHA   = 1.0
-NEUTRAL_CALIB_SAMPLES = 20
+# Neutral (resting-face) calibration of one person, see NeutralCalibrator
+NEUTRAL_CALIB_ALPHA       = 1.0
+NEUTRAL_CALIB_SECONDS     = 3.0   # how long the person holds a neutral face
+NEUTRAL_CALIB_MIN_SAMPLES = 5     # fewer readings than this → keep waiting
+NEUTRAL_CALIB_TIMEOUT     = 8.0   # … but give up (keep the old baseline) here
+NEUTRAL_CALIB_REJOIN_S    = 3.0   # a new track in the same place within this
+                                  # time is treated as the same person
 
 # Calibration fallback for checkpoints without a fitted "calibration" entry
 # (new checkpoints carry a temperature fitted on val by train.py)
@@ -181,12 +186,17 @@ L1_VERDICT_MD = 55        # >= 55  → "Satisfied"
 L1_VERDICT_LO = 40        # >= 40  → "Mixed" ;  < 40 → "Unsatisfied"
 
 # ═══════════════════════════════════════════════════════════════
-# 4. L2 · CODE RED  (more sensitive than original M2)
+# 4. L2 · CODE RED
+#    risk = W1 * p + W2 * p * arousal, summed over the threat emotions only, so
+#    a laugh or a surprised face (high arousal, not a threat) stays near 0.
+#    Share of v7 readings at or above L2_R_HI on 270 self-captured photos:
+#    surprise 0.83 → 0.09, anger 0.85 → 0.85 (old formula at 0.30 → this one).
 # ═══════════════════════════════════════════════════════════════
-L2_W1        = 0.6        # weight for negative-emotion probability
-L2_W2        = 0.4        # weight for arousal
-L2_R_SPIKE   = 0.12       # spike threshold  (lower = easier trigger)
-L2_R_HI      = 0.30       # sustained-high threshold
+L2_THREAT    = ("anger", "disgust", "fear")
+L2_W1        = 0.6        # weight for threat-emotion probability
+L2_W2        = 0.4        # weight for the arousal of those emotions
+L2_R_HI      = 0.40       # no alarm of any kind below this risk
+L2_R_SPIKE   = 0.12       # rise within ~0.4 s that counts as a spike
 L2_SUSTAIN_N = 3          # consecutive frames for sustained trigger
 L2_COOLDOWN  = 2.5        # cooldown seconds between alarms
 
@@ -211,6 +221,10 @@ L4_POS_V_THRESHOLD = 0.2  # valence > this → "positive" frame
 # ═══════════════════════════════════════════════════════════════
 # 7. L5 · Mimic Game
 # ═══════════════════════════════════════════════════════════════
+# Sadness and disgust are left out: v7 recognised 0 of 15 of each on the
+# held-out person, so those rounds could not be won. Add them back when a
+# model gets them right.
+L5_TARGETS = ("happiness", "surprise", "anger", "fear")
 L5_HIT_THRESHOLD = 0.6    # p_target > this → hit
 L5_TIME_PER_TARGET = 5    # seconds per round
 L5_TOTAL_ROUNDS    = 10   # game over after this many rounds

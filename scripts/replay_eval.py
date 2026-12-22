@@ -118,9 +118,9 @@ def run_replay(args) -> dict:
         model_key = "__custom__"
 
     tracker = FaceTracker()
-    calibrator = NeutralCalibrator() if args.neutral_calib_sec > 0 else None
+    calibrator = NeutralCalibrator(seconds=args.neutral_calib_sec) if args.neutral_calib_sec > 0 else None
     if calibrator is not None:
-        calibrator.start(now=0.0)
+        calibrator.start()
 
     lens = None
     if args.lens == "m1":
@@ -146,15 +146,10 @@ def run_replay(args) -> dict:
     for ts, frame in _iter_frames(args.source, args.fps, args.max_frames):
         total_frames += 1
         last_ts = ts
-        if calibrator is not None and calibrator.collecting and ts > args.neutral_calib_sec:
-            # Force completion if enough samples were gathered by deadline
-            if len(calibrator.samples) >= 5:
-                calibrator.observe(calibrator.samples[-1], now=ts + 10.0)
-
         t0 = time.perf_counter()
         faces = engine.process_frame(
             frame, tracker, model_key=model_key,
-            neutral_calibrator=calibrator, use_tta=args.tta,
+            neutral_calibrator=calibrator, use_tta=args.tta, ts=ts,
         )
         latencies_ms.append((time.perf_counter() - t0) * 1000.0)
 

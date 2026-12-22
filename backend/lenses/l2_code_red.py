@@ -3,16 +3,23 @@ import random
 from backend.lenses import BaseLens
 from backend.config import (
     EMOTION_VA, EMO_CLASSES,
-    L2_W1, L2_W2, L2_R_SPIKE, L2_R_HI, L2_SUSTAIN_N, L2_COOLDOWN,
+    L2_THREAT, L2_W1, L2_W2, L2_R_SPIKE, L2_R_HI, L2_SUSTAIN_N, L2_COOLDOWN,
     L2_BANNER_POOL,
 )
 
 
 def _face_r(probs: dict) -> float:
-    """Compute risk r for a single face."""
-    p_neg = probs.get("anger", 0) + probs.get("disgust", 0)
-    a = sum(EMOTION_VA[e]["arousal"] * probs.get(e, 0) for e in EMOTION_VA)
-    return L2_W1 * p_neg + L2_W2 * a
+    """Risk of one face, from the threat emotions only (0 … ~0.96)."""
+    return sum((L2_W1 + L2_W2 * EMOTION_VA[e]["arousal"]) * probs.get(e, 0)
+               for e in L2_THREAT)
+
+
+def _is_high(face: dict) -> bool:
+    """Can this reading support an alarm? Only when the face is read as a
+    threat emotion with enough confidence, so the banner never contradicts the
+    emotion shown on screen (e.g. surprise 0.5 with fear 0.45)."""
+    return (face.get("dominant") in L2_THREAT and not face.get("uncertain")
+            and _face_r(face.get("probs", {})) >= L2_R_HI)
 
 
 class CodeRedLens(BaseLens):
@@ -65,6 +72,8 @@ class CodeRedLens(BaseLens):
                 past_faces = past_frames[-1]["faces"]
                 # Match faces by track_id if available, else by size rank
                 for f_cur in sorted(faces, key=lambda f: f["bbox"][2] * f["bbox"][3], reverse=True):
+                    if not _is_high(f_cur):
+                        continue
                     r_cur = _face_r(f_cur.get("probs", {}))
                     # Find closest-matching past face (same track_id or similar position)
                     tid = f_cur.get("track_id")
@@ -103,8 +112,7 @@ class CodeRedLens(BaseLens):
                                 match = h["faces"][face_idx] if face_idx < len(h["faces"]) else None
                             if not match:
                                 all_high = False; break
-                            fr = _face_r(match.get("probs", {}))
-                            if fr < L2_R_HI:
+                            if not _is_high(match):
                                 all_high = False; break
                         if all_high:
                             alarm = True

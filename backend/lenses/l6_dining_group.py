@@ -9,7 +9,6 @@ Semantics:
     to the timeline (Q10). Cumulative counters accumulate across buckets and
     drive both the running pie chart and the final verdict.
 """
-import time
 import numpy as np
 from backend.lenses import BaseLens
 from backend.config import (

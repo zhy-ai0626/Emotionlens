@@ -11,6 +11,7 @@ import { groupSummary } from '../../frontend/js/sidebar.js';
 import { captureSize, describeCameraError } from '../../frontend/js/camera.js';
 import { VIEWS, LENSES, viewOfMode, DEFAULT_VIEW } from '../../frontend/js/lenses/index.js';
 import { mimicRunning } from '../../frontend/js/lenses/mimic.js';
+import { calibrationView, CalibrationControl } from '../../frontend/js/calibration.js';
 import { EMOTIONS, LENS_DEFS } from '../../frontend/js/config.js';
 
 const face = (id, bbox, dominant = 'neutral', p = 0.9) => ({
@@ -146,4 +147,46 @@ test('mimic running state is inferred when the backend sends no "state"', () => 
 
 test('fallback class list is the backend order', () => {
   assert.deepEqual(EMOTIONS, ['neutral', 'happiness', 'surprise', 'sadness', 'anger', 'disgust', 'fear']);
+});
+
+test('calibration: always a way out while collecting, locked while recording', () => {
+  const idle = calibrationView({ status: 'idle' });
+  assert.deepEqual([idle.action, idle.disabled, idle.canReset], ['start', false, false]);
+
+  const waiting = calibrationView({ status: 'collecting', progress: 0 });
+  assert.deepEqual([waiting.button, waiting.action, waiting.disabled], ['Cancel', 'cancel', false]);
+  assert.match(waiting.text, /Looking for a face/);
+  assert.equal(calibrationView({ status: 'collecting' }, { locked: true }).disabled, false);
+
+  const active = calibrationView({ status: 'active', progress: 1 });
+  assert.equal(active.canReset, true);
+  assert.match(active.text, /calibrated person only/);
+  assert.equal(calibrationView({ status: 'active' }, { locked: true }).disabled, true);
+
+  assert.match(calibrationView({ status: 'idle', error: 'no_face' }).text, /No steady face/);
+  assert.match(calibrationView({ status: 'idle', error: 'left' }).text, /left the picture/);
+  assert.match(calibrationView({ status: 'idle' }, { note: 'offline' }).text, /Not connected/);
+});
+
+test('calibration control: needs a camera, and cancels when the camera ends', () => {
+  const els = {};
+  globalThis.document = { getElementById: (id) => (els[id] ||= {
+    addEventListener(_, fn) { this.click = fn; }, focus() {}, hidden: false, textContent: '',
+  }) };
+  try {
+    const sent = [];
+    let ready = false;
+    const c = new CalibrationControl((m) => { sent.push(m.action); return true; }, () => ready);
+    els['calib-start'].click();
+    assert.deepEqual(sent, []);
+    assert.match(els['calib-status'].textContent, /camera is not running/);
+    ready = true;
+    els['calib-start'].click();
+    c.update({ status: 'collecting', progress: 0.2 });
+    c.cameraEnded();
+    assert.deepEqual(sent, ['start', 'cancel']);
+    clearTimeout(c.noteTimer);
+  } finally {
+    delete globalThis.document;
+  }
 });

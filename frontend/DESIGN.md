@@ -53,7 +53,7 @@
 | More 菜单 | Code Red | m2 | 群体负面情绪警报 |
 | More 菜单 | Mimic game | m5 | 模仿表情小游戏 |
 | More 菜单 | Model compare | m7 | 通用模型 vs 个性化模型（研究/调试用） |
-| 设置抽屉 | 模型选择、fps/延迟、分享说明、隐私说明 | — | 原来挤在顶栏 |
+| 设置抽屉 | 模型选择、中性表情校准、fps/延迟、分享说明、隐私说明 | — | 原来挤在顶栏 |
 
 后端 7 个 lens 全部保留（`backend/` 未改）；后端的 m0（不跑 lens）不再在界面出现。旧链接 `#m1`…`#m7` 仍可用，会跳到对应视图。
 
@@ -74,6 +74,7 @@
 | 圆环 | `createRing()` | 0–1 的进度 |
 | 情绪图标 | `emotionGlyph()` / `setGlyph()` | 精灵图 `#emo-<emotion>`，颜色 = 通道色 |
 | 界面图标 | `icon('i-…')` / `<svg class="icon"><use href="#i-…"/>` | 24×24，描边 1.75，`currentColor` |
+| 中性校准 | `js/calibration.js` | 主按钮在采集中变成 Cancel（始终可退出）；录制中锁定；显示内容由纯函数 `calibrationView()` 决定 |
 | 状态胶囊 | `.status-chip(.connected)` | 连接状态 |
 | 准星 | `js/overlay.js` | 角标 + 淡框；选中人加虚线强调色外框；标签 = 深色底 + 通道色左条 + 等宽字 |
 
@@ -114,11 +115,11 @@
 ```
 config ← dom ← icons
   ↑       ↑      ↑
-  ├── transport, delta, camera, focus, models, charts, overlay, sidebar
+  ├── transport, delta, camera, focus, models, calibration, charts, overlay, sidebar
   │                                       ↑
   └── lenses/shared ← lenses/*.js ← lenses/index (VIEWS) ← main.js
 ```
 
 - `main.js` 是唯一的装配点：持有状态、收消息、每帧渲染一次。
 - lens 组件只通过 `ctx`（send / control / focus / faces / store / requestRender）和外界交流，不直接碰 WebSocket 和别的面板。
-- 纯逻辑（delta、focus、命中测试、采集尺寸、视图表）有单元测试：`node --test tests/frontend/*.test.mjs`。
+- 纯逻辑（delta、focus、命中测试、采集尺寸、视图表、校准状态）有单元测试：`node --test tests/frontend/*.test.mjs`。

@@ -24,13 +24,14 @@ if str(_REPO_ROOT) not in sys.path:
 from backend.config import (  # noqa: E402
     CROP_MARGIN_PX, CROP_RULE_FACENET, CROP_RULE_LEGACY, CROP_RULE_YUNET_ALIGN,
     EMO_CLASSES, IMG_SIZE, LOGIT_BIAS, MIN_CROP_PX, MIN_FACE_PX, MODEL_BACKEND,
-    MODEL_REGISTRY, NEUTRAL_CALIB_ALPHA, NEUTRAL_CALIB_SAMPLES, NORM_MEAN,
-    NORM_STD, SOFTMAX_TEMPERATURE, UNCERTAIN_CONF_THRESH, USE_TTA,
+    MODEL_REGISTRY, NEUTRAL_CALIB_ALPHA, NEUTRAL_CALIB_MIN_SAMPLES,
+    NEUTRAL_CALIB_REJOIN_S, NEUTRAL_CALIB_SECONDS, NEUTRAL_CALIB_TIMEOUT, NORM_MEAN,
+    NORM_STD, SOFTMAX_TEMPERATURE, TRACK_IOU_THRESH, UNCERTAIN_CONF_THRESH, USE_TTA,
     YUNET_MODEL_PATH,
 )
 from backend.log import log  # noqa: E402
-from backend.tracker import FaceTracker  # noqa: E402  re-exported for server.py
-from shared.face_align import YuNetDetector, align_face_5pt  # noqa: E402
+from backend.tracker import FaceTracker, iou  # noqa: E402  FaceTracker: re-exported for server.py
+from shared.face_align import YuNetDetector, align_face_5pt, load_mtcnn  # noqa: E402
 from shared.models import build_classifier  # noqa: E402
 
 EMO = EMO_CLASSES
@@ -167,74 +168,146 @@ def _probs_dict(probs):
     return {EMO[i]: float(probs[i]) for i in range(len(EMO))}
 
 
-# ── Per-connection Neutral Baseline Calibrator ──────────────────
+# ── Per-connection neutral-baseline calibration ─────────────────
 class NeutralCalibrator:
-    """Zero-shot 3s resting-face bias subtraction per WebSocket connection."""
+    """Resting-face correction for ONE person per WebSocket connection.
 
-    def __init__(
-        self,
-        alpha: float = NEUTRAL_CALIB_ALPHA,
-        target_samples: int = NEUTRAL_CALIB_SAMPLES,
-        max_seconds: float = 3.5,
-    ):
+    While collecting, it averages the logits of one face track: the followed
+    person if there is one, otherwise the largest face when collection starts.
+    The resulting offset is subtracted from that track only — other people in
+    the frame are never changed.
+
+    All methods run on the inference worker thread (server.py), so start /
+    cancel / clear cannot interleave with a frame being processed. `now` is the
+    frame clock: server time when live, video time in scripts/replay_eval.py.
+    """
+
+    def __init__(self, seconds: float = NEUTRAL_CALIB_SECONDS, alpha: float = NEUTRAL_CALIB_ALPHA):
+        self.seconds = float(seconds)
+        self.timeout = max(NEUTRAL_CALIB_TIMEOUT, self.seconds + 3.0)
         self.alpha = float(alpha)
-        self.target_samples = int(target_samples)
-        self.max_seconds = float(max_seconds)
-        self.collecting = False
-        self.start_ts = 0.0
-        self.samples: list[np.ndarray] = []
-        self.offset: np.ndarray | None = None
+        self.clear()
 
-    def start(self, now: float | None = None) -> None:
-        self.collecting = True
-        self.start_ts = time.time() if now is None else float(now)
-        self.samples = []
-        self.offset = None
-
+    # ── control ──
     def clear(self) -> None:
+        """Forget everything, including a finished baseline."""
+        self.offset: np.ndarray | None = None
+        self.n_applied = 0             # readings behind the active offset
+        self._person = None            # who the offset belongs to, see _follow
+        self.error = None
+        self._stop_collecting()
+
+    def start(self, track_id: int | None = None) -> None:
+        """Begin collecting; the clock starts with the next frame. An existing
+        baseline stays in use until the new one is complete."""
+        self._stop_collecting()
+        self.error = None
+        self.collecting = True
+        self._wanted = track_id
+
+    def cancel(self, reason: str | None = None) -> None:
+        self._fail(reason)
+
+    def _fail(self, reason: str | None) -> None:
+        # Losing the old baseline on the way matters more than why we stopped.
+        self.error = "left" if self._dropped else reason
+        self._stop_collecting()
+
+    def _stop_collecting(self) -> None:
         self.collecting = False
-        self.start_ts = 0.0
-        self.samples = []
-        self.offset = None
+        self._samples: list[np.ndarray] = []
+        self._candidate = None         # who is being sampled, see _follow
+        self._wanted = None            # track ID asked for, None = largest face
+        self._dropped = False          # the old baseline expired meanwhile
+        self._start_ts: float | None = None
+        self._now = 0.0
 
-    def observe(self, logits_1d: np.ndarray, now: float | None = None) -> bool:
-        """Record one resting-face logit vector. Returns True on completion."""
+    # ── per frame ──
+    def step(self, tracks: dict, now: float) -> None:
+        """tracks: {track_id: (bbox, newest logits or None)} of this frame.
+        Call it for every frame, also when no face is visible."""
+        if self._person is not None and not self._follow(self._person, tracks, now):
+            self.offset, self._person, self.n_applied = None, None, 0
+            if self.collecting:
+                self._dropped = True
+            else:
+                self.error = "left"
         if not self.collecting:
-            return False
-        t = time.time() if now is None else float(now)
-        self.samples.append(np.asarray(logits_1d, dtype=np.float32).copy())
-        elapsed = t - self.start_ts
-        if len(self.samples) >= self.target_samples or (
-            len(self.samples) >= 5 and elapsed >= self.max_seconds
-        ):
-            z_mean = np.mean(self.samples, axis=0)
-            # Only suppress non-neutral classes that fire near/above neutral on
-            # the resting face; never boost low-logit classes (diff < 0).
-            excess = np.maximum(0.0, (z_mean - z_mean[0]) + 0.3)
-            off = np.clip(self.alpha * excess, 0.0, 2.5)
-            off[0] = 0.0
-            self.offset = off.astype(np.float32)
-            self.collecting = False
-            return True
-        return False
+            return
+        if self._start_ts is None:
+            self._start_ts = now
+        self._now = now
+        if self._candidate is None:
+            # Only faces seen in this frame: the tracker keeps lost ones a while.
+            visible = {t: box for t, (box, newest) in tracks.items() if newest is not None}
+            if self._wanted is not None:
+                self._candidate = {"id": self._wanted, "bbox": None, "seen": now}
+            elif visible:
+                self._candidate = {"id": max(visible, key=lambda t: visible[t][2] * visible[t][3]),
+                                   "bbox": None, "seen": now}
+        if self._candidate is not None and not self._follow(self._candidate, tracks, now):
+            self._fail("no_face")
+            return
+        newest = None
+        if self._candidate is not None:
+            _, newest = tracks.get(self._candidate["id"], (None, None))
+            if newest is not None:
+                self._samples.append(np.array(newest, dtype=np.float32))
+        elapsed = now - self._start_ts
+        if (newest is not None and elapsed >= self.seconds   # still in view
+                and len(self._samples) >= NEUTRAL_CALIB_MIN_SAMPLES):
+            self._finish()
+        elif elapsed >= self.timeout:
+            self._fail("no_face")
 
-    def apply(self, logits_1d: np.ndarray) -> np.ndarray:
-        z = np.asarray(logits_1d, dtype=np.float32)
-        if self.offset is None:
-            return z
-        return z - self.offset
+    @staticmethod
+    def _follow(person: dict, tracks: dict, now: float) -> bool:
+        """Keep `person` pointing at its track; False = the person is gone.
+
+        person: {"id", "bbox" and "seen" (last real sighting), "max_id"}.
+        Detection gaps give the same person a new track ID, so a track that
+        overlaps the last position within NEUTRAL_CALIB_REJOIN_S takes over —
+        but only one created after the last sighting (id > max_id): a face that
+        was visible next to the person is known to be someone else."""
+        if person["id"] not in tracks and person["bbox"] is not None \
+                and now - person["seen"] <= NEUTRAL_CALIB_REJOIN_S:
+            overlap = {t: iou(person["bbox"], box) for t, (box, _) in tracks.items()
+                       if t > person["max_id"]}
+            best = max(overlap, key=overlap.get, default=None)
+            if best is not None and overlap[best] > TRACK_IOU_THRESH:
+                person["id"] = best
+        box, newest = tracks.get(person["id"], (None, None))
+        if newest is not None:         # really seen, not a track kept alive for a few frames
+            person.update(bbox=box, seen=now, max_id=max(tracks))
+        return now - person["seen"] <= NEUTRAL_CALIB_REJOIN_S
+
+    def _finish(self) -> None:
+        z_mean = np.mean(self._samples, axis=0)
+        # Only suppress non-neutral classes that fire near/above neutral on
+        # the resting face; never boost low-logit classes (diff < 0).
+        excess = np.maximum(0.0, (z_mean - z_mean[0]) + 0.3)
+        off = np.clip(self.alpha * excess, 0.0, 2.5)
+        off[0] = 0.0
+        self.offset = off.astype(np.float32)
+        self.n_applied = len(self._samples)
+        self._person = self._candidate
+        self._stop_collecting()
+
+    def applies_to(self, track_id: int) -> bool:
+        return self.offset is not None and self._person["id"] == track_id
 
     def state_dict(self) -> dict:
+        """status: idle | collecting | active. error: why the last attempt or
+        baseline ended — "no_face", "left" (the calibrated person is gone) or a
+        reason given to cancel() — else None."""
         if self.collecting:
-            status = "collecting"
-            progress = min(1.0, len(self.samples) / max(self.target_samples, 1))
-        elif self.offset is not None:
-            status = "active"
-            progress = 1.0
-        else:
-            status = "idle"
-            progress = 0.0
-        return {"status": status, "progress": round(progress, 2), "samples": len(self.samples)}
+            # 5 % steps: the UI needs no finer, and it is sent on change only
+            done = (self._now - self._start_ts) / self.seconds if self._samples else 0.0
+            progress = round(min(1.0, max(0.05, done)) * 20) / 20 if self._samples else 0.0
+            return {"status": "collecting", "progress": progress, "samples": 0, "error": None}
+        active = self.offset is not None
+        return {"status": "active" if active else "idle", "progress": 1.0 if active else 0.0,
+                "samples": self.n_applied, "error": self.error}
 
 
 # ── Engine ──────────────────────────────────────────────────────
@@ -280,14 +353,14 @@ class EngineFER:
         needs_mtcnn = any(m["crop_rule"] != CROP_RULE_YUNET_ALIGN for m in self._meta.values())
         if needs_mtcnn:
             try:
-                from facenet_pytorch import MTCNN
                 mtcnn_device = "cpu" if self.device == "mps" else self.device
-                self.detector = MTCNN(keep_all=True, device=mtcnn_device,
-                                      post_process=False, min_face_size=MIN_FACE_PX)
-            except ImportError:
+                self.detector = load_mtcnn(keep_all=True, device=mtcnn_device,
+                                           post_process=False, min_face_size=MIN_FACE_PX)
+            except Exception as e:      # only the old v1/v2 models need it: don't stop the app
                 if self.yunet is None:
                     raise
-                log.warning("facenet_pytorch missing; falling back to YuNet detector")
+                log.warning("MTCNN unavailable (%s: %s); v1/v2 models use the YuNet detector",
+                            type(e).__name__, str(e).splitlines()[0] if str(e) else "")
 
         if self.device in ("cuda", "mps"):
             try:
@@ -427,19 +500,25 @@ class EngineFER:
             out = predict_batch(model, batch, self.device, meta["calibration"], use_tta=tta)
         return rects, list(out)
 
-    def process_frame(self, frame, tracker, model_key=None, neutral_calibrator=None, use_tta=None):
-        """Detect + classify + optional neutral calibration + track."""
+    def process_frame(self, frame, tracker, model_key=None, neutral_calibrator=None,
+                      use_tta=None, ts=None):
+        """Detect + classify + track + optional neutral calibration.
+        ts: the frame's time, needed by the calibrator (default: now)."""
         rects, logits_list = self.detect_and_classify(
             frame, model_key, use_tta=use_tta, return_logits=True
         )
-        if neutral_calibrator is not None and logits_list:
-            if neutral_calibrator.collecting:
-                largest_i = max(range(len(rects)), key=lambda i: rects[i][2] * rects[i][3])
-                neutral_calibrator.observe(logits_list[largest_i])
-            logits_list = [neutral_calibrator.apply(z) for z in logits_list]
+        tracks = tracker.update_logits(rects, logits_list)
+        if neutral_calibrator is not None:
+            neutral_calibrator.step(
+                {tid: (bbox, tracker.reading(tid)[1]) for tid, bbox, _ in tracks},
+                time.time() if ts is None else ts)
 
         results = []
-        for tid, bbox, probs in tracker.update_logits(rects, logits_list):
+        for tid, bbox, probs in tracks:
+            if neutral_calibrator is not None and neutral_calibrator.applies_to(tid):
+                # Smoothing is linear, so correcting the smoothed logits equals
+                # smoothing corrected ones — and takes effect at once.
+                probs = _softmax_np((tracker.reading(tid)[0] - neutral_calibrator.offset)[None])[0]
             dom_idx = int(np.argmax(probs))
             conf = float(probs[dom_idx])
             results.append({

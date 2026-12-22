@@ -3,6 +3,7 @@ import asyncio
 
 import pytest
 
+from backend.config import EMO_CLASSES, L5_TARGETS
 from backend.lenses.l1_cafeteria import CafeteriaMoodLens
 from backend.lenses.l2_code_red import CodeRedLens
 from backend.lenses.l3_audience import AudienceReactionsLens
@@ -40,6 +41,59 @@ def test_code_red_calm_face_no_alarm():
     assert not lens.get_output(T0 + 0.9)["alarm"]
 
 
+def _blend(a, b, t):
+    return {e: (1 - t) * a[e] + t * b[e] for e in a}
+
+
+@pytest.mark.parametrize("emotion", ["happiness", "surprise", "sadness", "neutral"])
+def test_code_red_ignores_non_threat_expressions(emotion):
+    """A calm person who suddenly smiles or looks surprised is no threat."""
+    lens = CodeRedLens()
+    calm, face = one_hot("neutral", 0.95), one_hot(emotion, 0.9)
+    for i in range(45):                      # 1 s calm, 0.2 s change, then hold
+        p = _blend(calm, face, min(1.0, max(0.0, (i - 15) / 3)))
+        lens.add_frame(T0 + i / 15, [make_face(1, p)])
+        assert not lens.get_output(T0 + i / 15)["alarm"], (emotion, i)
+
+
+@pytest.mark.parametrize("emotion", ["anger", "disgust", "fear"])
+def test_code_red_sustained_threat_alarms(emotion):
+    lens = CodeRedLens()
+    outs = []
+    for i in range(5):
+        lens.add_frame(T0 + i / 15, [make_face(1, one_hot(emotion, 0.7))])
+        outs.append(lens.get_output(T0 + i / 15))
+    assert [o["trigger"] for o in outs if o["alarm"]] == ["sustained"]
+
+
+def test_code_red_needs_a_threat_as_the_main_emotion():
+    lens = CodeRedLens()
+    probs = {**{e: 0.0 for e in EMO_CLASSES}, "surprise": 0.52, "fear": 0.48}
+    for i in range(20):
+        lens.add_frame(T0 + i / 15, [make_face(1, probs)])
+        assert not lens.get_output(T0 + i / 15)["alarm"]
+
+
+@pytest.mark.parametrize("after", [
+    {"anger": 0.38, "neutral": 0.37, "sadness": 0.25},        # rises, but risk < L2_R_HI
+    {"surprise": 0.5, "fear": 0.5 - 1e-6},                    # main emotion is no threat
+])
+def test_code_red_spike_needs_a_high_threat(after):
+    lens = CodeRedLens()
+    lens.add_frame(T0, [make_face(1, one_hot("neutral"))])
+    lens.add_frame(T0 + 0.5, [make_face(1, {**{e: 0.0 for e in EMO_CLASSES}, **after})])
+    assert not lens.get_output(T0 + 0.5)["alarm"]
+
+
+def test_code_red_never_alarms_on_uncertain_readings():
+    lens = CodeRedLens()
+    probs = {"neutral": 0.1, "happiness": 0.05, "surprise": 0.05, "sadness": 0.0,
+             "anger": 0.4, "disgust": 0.2, "fear": 0.2}
+    for i in range(20):
+        lens.add_frame(T0 + i / 15, [{**make_face(1, probs), "uncertain": True}])
+        assert not lens.get_output(T0 + i / 15)["alarm"]
+
+
 def test_audience_markers_after_debounce():
     lens = AudienceReactionsLens()
     for i in range(4):
@@ -59,6 +113,19 @@ def test_mimic_hit_scores_and_advances():
     lens.add_frame(T0, [make_face(1, one_hot(target, 0.95))])
     out = lens.get_output(T0)
     assert out["score"] > 0 and out["combo"] == 1 and out["round"] == 2
+
+
+def test_mimic_only_asks_for_playable_emotions():
+    lens = MimicGameLens()
+    seen = set()
+    for _ in range(40):
+        lens.handle_control("start")
+        first = lens._target
+        lens._pick_new_target(T0)
+        assert lens._target != first             # never the same twice in a row
+        seen |= {first, lens._target}
+    assert seen == set(L5_TARGETS)
+    assert not seen & {"neutral", "sadness", "disgust"}
 
 
 def test_dining_single_start_stop_verdict():

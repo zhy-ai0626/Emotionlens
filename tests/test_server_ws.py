@@ -25,8 +25,7 @@ from backend.config import (  # noqa: E402
     CROP_RULE_YUNET_ALIGN,
     EMO_CLASSES,
     LENS_DEFS,
-    NEUTRAL_CALIB_SAMPLES,
-    TRACK_MIN_HITS,
+    NEUTRAL_CALIB_SECONDS,
 )
 from backend.server import LENS_CLASSES, app, engine  # noqa: E402
 
@@ -141,8 +140,8 @@ def test_real_face_ws_inference_and_neutral_calibration():
 
         last_res = None
         last_calib = calib_msg
-        n_frames = max(TRACK_MIN_HITS, NEUTRAL_CALIB_SAMPLES)
-        for _ in range(n_frames):
+        deadline = time.time() + NEUTRAL_CALIB_SECONDS + 5
+        while last_calib["status"] == "collecting" and time.time() < deadline:
             ws.send_bytes(_frame_msg(jpeg))
             while True:
                 msg = ws.receive_json()
@@ -160,8 +159,42 @@ def test_real_face_ws_inference_and_neutral_calibration():
         assert 0.0 <= face0["conf"] <= 1.0
         assert isinstance(face0["uncertain"], bool)
         assert abs(sum(face0["probs"].values()) - 1.0) < 1e-3
-        assert last_calib["status"] == "active"
+        assert last_calib["status"] == "active" and last_calib["samples"] >= 5
+
+        # Cancelling a second attempt keeps the finished baseline.
+        for action, status in (("start", "collecting"), ("cancel", "active")):
+            ws.send_text(json.dumps({"type": "calibrate_neutral", "action": action}))
+            assert ws.receive_json()["status"] == status
 
         ws.send_text(json.dumps({"type": "calibrate_neutral", "action": "clear"}))
         cleared = ws.receive_json()
         assert cleared["type"] == "neutral_calib" and cleared["status"] == "idle"
+
+
+def _calib(ws, action):
+    ws.send_text(json.dumps({"type": "calibrate_neutral", "action": action}))
+    return ws.receive_json()
+
+
+@pytest.mark.parametrize("mode", ["m1", "m4", "m6"])
+def test_baseline_cannot_change_while_a_session_records(mode):
+    control = {"type": "control", "mode": mode, "duration": 60}
+    with client.websocket_connect("/ws") as ws:
+        assert _calib(ws, "start")["status"] == "collecting"
+        ws.send_text(json.dumps({**control, "action": "start"}))     # stops the collection
+        msg = ws.receive_json()
+        assert (msg["status"], msg["error"]) == ("idle", "interrupted")
+        ws.send_text(json.dumps({"type": "set_mode", "mode": "m3"}))  # also from another view
+        for action in ("start", "clear"):
+            msg = _calib(ws, action)
+            assert (msg["status"], msg["error"]) == ("idle", "recording")
+        ws.send_text(json.dumps({**control, "action": "reset"}))
+        assert _calib(ws, "start")["status"] == "collecting"
+
+
+def test_switching_model_stops_the_collection():
+    with client.websocket_connect("/ws") as ws:
+        assert _calib(ws, "start")["status"] == "collecting"
+        ws.send_text(json.dumps({"type": "set_model", "key": "user2"}))
+        assert ws.receive_json()["status"] == "idle"
+        assert ws.receive_json()["type"] == "model_changed"
