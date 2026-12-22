@@ -7,7 +7,7 @@
 **在浏览器里实时识别人脸表情：一个情绪模型，接多个应用场景**
 
 ![Python](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)
-![PyTorch](https://img.shields.io/badge/PyTorch-ResNet18-EE4C2C?logo=pytorch&logoColor=white)
+![PyTorch](https://img.shields.io/badge/PyTorch-EfficientNet--B0-EE4C2C?logo=pytorch&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-WebSocket-009688?logo=fastapi&logoColor=white)
 ![Frontend](https://img.shields.io/badge/Frontend-vanilla%20ES%20modules-F7DF1E?logo=javascript&logoColor=black)
 
@@ -15,7 +15,7 @@
 
 AIT202《深度学习方法与应用》第 10 组期末项目。
 
-一个 ResNet-18 表情模型，上面接若干个应用（lens）。浏览器把摄像头画面发给本机的 FastAPI 服务；服务端逐帧检测人脸、分成 7 类表情、跨帧跟踪同一个人，结果实时显示为单人读数和群体读数。
+一个 EfficientNet-B0 表情模型，上面接若干个应用（lens）。浏览器把摄像头画面发给本机的 FastAPI 服务；服务端逐帧检测人脸、分成 7 类表情、跨帧跟踪同一个人，结果实时显示为单人读数和群体读数。
 
 7 类表情：neutral（中性）· happiness（高兴）· surprise（惊讶）· sadness（悲伤）· anger（愤怒）· disgust（厌恶）· fear（恐惧）。
 
@@ -26,10 +26,10 @@ AIT202《深度学习方法与应用》第 10 组期末项目。
 | 主导航 | **实时分析** | 人脸准星框、单人或全体平均读数、7 条情绪通道、带「主导情绪切换」标记的时间线 | m3 |
 | 主导航 | **会话记录** | 开始 / 结束一次记录，最后给出结论（正面 / 中性 / 负面占比、满意度），可切换「单人」和「全体」 | m1 / m6 |
 | More 菜单 | 演讲教练 | 计时练习（10 秒 – 3 分钟），结束后给出指标和建议（配置了 LLM 就用 AI 写，否则用内置规则） | m4 |
-| More 菜单 | Code Red | 现场有人愤怒或紧张突然升高、或持续偏高时报警 | m2 |
+| More 菜单 | Code Red | 现场有人愤怒、厌恶或恐惧突然升高、或持续偏高时报警 | m2 |
 | More 菜单 | 表情模仿游戏 | 在倒计时内做出目标表情 | m5 |
 | More 菜单 | 模型对比 | 通用模型和个性化模型看同一张脸的结果 | m7 |
-| 设置（右上角） | 模型、性能、分享 | 选择模型（会话记录进行中会锁定）、查看每秒结果数和往返延迟 | — |
+| 设置（右上角） | 模型、中性基线、性能、分享 | 选择模型（会话记录进行中会锁定）、校准某一个人的平静表情、查看每秒结果数和往返延迟 | — |
 
 点击一张脸就只看这个人；点击空白处回到全体。`http://localhost:8000/#session` 这样的链接可以直接打开某个视图。
 
@@ -40,12 +40,12 @@ AIT202《深度学习方法与应用》第 10 组期末项目。
 ```bash
 conda create -n emotion-demo python=3.11 -y
 conda activate emotion-demo
-# 按机器选 PyTorch 版本，例如 NVIDIA CUDA 12.4
-pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
+# 按机器选 PyTorch 版本。NVIDIA 显卡用 CUDA 12.8（RTX 50 系列必须 12.8 或更新）
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
 pip install -r requirements.txt
 ```
 
-**模型权重**（`*.pt`，每个约 45 MB）：仓库里只有旧的 v1 权重（`final_outputs/*.pt`）。默认使用的 v2 权重（`final_outputs/v2/*.pt`）不在 git 里，需要从小组的共享网盘把这个文件夹拷过来。没有它也能启动，只是会用 v1 模型。
+**模型权重**（`*.pt`）：仓库里只有旧的 v1 权重（`final_outputs/*.pt`）。默认使用的 v7 权重（`final_outputs/v7_kd/*.pt`，每个约 16 MB）不在 git 里，需要从小组的共享网盘把这个文件夹拷过来。没有它时依次退回 v2（`final_outputs/v2/`，也不在 git 里）和 v1。
 
 ```bash
 python main.py
@@ -70,33 +70,35 @@ python main.py
 
 | 模型（设置 → Emotion model） | 文件 |
 |---|---|
-| General v2，默认 | `final_outputs/v2/best.pt` |
-| Personalized user1 … user6 | `final_outputs/v2/personalized_user*.pt`（在 v2 基础上为某一个人微调） |
+| General v7，默认（EfficientNet-B0，由 v4 和 v6 蒸馏而来） | `final_outputs/v7_kd/best.pt` |
+| Personalized user1 … user6 | `final_outputs/v7_kd/personalized_user*.pt`（在 v7 基础上为某一个人微调） |
+| General v2（ResNet-18）、v4、v6（DINOv2，较慢），可选，用于对照 | `final_outputs/v2/`、`v4/`、`v6_dinov2/` |
 | General v1，旧版，用于对照 | `final_outputs/best.pt` |
 
-General v2 的测试结果（来自 `final_outputs/v2/history.json`）：
+General v7 的测试结果（来自 `final_outputs/v7_kd/history.json`，括号里是 v2）：
 
 | 测试集 | 准确率 | Macro-F1 | 图片数 |
 |---|---|---|---|
-| RAF-DB 官方测试集 | 83.1% | 0.76 | 3068 |
-| FER+ 官方测试集 | 82.0% | 0.69 | 3536 |
-| 自采摄像头数据，没参与训练的人（user5） | 40.0% | 0.35 | 110 |
-| …同上，只分正面 / 中性 / 负面三类 | 62.7% | — | 110 |
+| RAF-DB 官方测试集 | 87.6%（83.1%） | 0.80（0.76） | 3068 |
+| FER+ 官方测试集 | 82.7%（82.0%） | 0.70（0.69） | 3536 |
+| 自采摄像头数据，没参与训练的人（user5） | 51.8%（40.0%） | 0.49（0.35） | 110 |
+| …同上，只分正面 / 中性 / 负面三类 | 53.6%（62.7%） | — | 110 |
 
 怎么看这些数字：
 
-- 在公开照片数据集上表现不错；但对**镜头前一个新的人，效果明显变差**。悲伤（召回 0%）和愤怒（7%）几乎认不出来。测试图片只有 110 张，40% 的 95% 置信区间大约是 31%–49%。
-- 按 app 实际的推理流程评估（`scripts/compare_models.py`）：v2 在验证用的那个人身上显著好于 v1，但在完全没见过的人身上，提升**不显著**（macro-F1 0.239 → 0.262，95% 置信区间 −0.074 … +0.122）。
-- 置信度经过校准（期望校准误差 0.016）：界面显示「60%」时，大约六成是对的。
-- 个性化模型对它针对的那个人有帮助（在该人预留的照片上，user1 57% → 69%，user5 41% → 68%；样本很小）。
+- 在公开照片数据集上表现不错；但对**镜头前一个新的人，效果明显变差**。悲伤和厌恶一次都没认出来（各 0/15）。测试图片只有 110 张，52% 的 95% 置信区间大约是 43%–61%。
+- **v7 并不是对每个人都更好。** 按 app 实际的推理流程评估（`scripts/eval_loso.py --compare`，按连拍分组 bootstrap）：user5 的 macro-F1 上升（0.31 → 0.53，差值 95% 置信区间 +0.10 … +0.33），验证用的 user1 下降（0.48 → 0.35，−0.20 … −0.05）。每个版本都拿 user5 比较过，所以它已经不是完全独立的测试。
+- 置信度在以公开照片为主的验证数据上校准过（在同样以公开照片为主的测试集上，期望校准误差 0.010）。在摄像头前「60%」是否真有六成把握，还没有测过。
+- 个性化的收益不稳定：在本人预留的照片上，user1 62% → 75%，user5 59% → 68%，其余四人没有提升（每人 15–93 张）。
 - 瓶颈在自采数据：只有 6 个人，都是摆拍、表情幅度小。详细分析和下一步见 [改进方案.md](改进方案.md)。
 
 ## 工作原理
 
 ```
 浏览器摄像头 ── JPEG 帧（二进制 WebSocket，背压：最多 2 帧在途）
-  → MTCNN 检测人脸 → 按模型自带的裁脸规则裁剪 → 224×224
-  → ResNet-18 → 校准后的 7 类 softmax
+  → YuNet 检测人脸 → 按五个关键点对齐，和训练时一致 → 224×224
+  → EfficientNet-B0（原图 + 镜像取平均）→ 校准后的 7 类 softmax
+    （对照用的 v1 / v2：MTCNN + 各自的裁脸规则 + ResNet-18）
   → 每个连接独立的跟踪器（IoU 匹配 + 指数平滑，编号稳定）
   → 当前 lens（m1 … m7）生成输出；长时间线只发增量
   → 浏览器画准星框、读数和图表（每个动画帧最多画一次）
@@ -110,7 +112,7 @@ General v2 的测试结果（来自 `final_outputs/v2/history.json`）：
 main.py                   启动入口（--share / --port / --no-browser）
 backend/
   config.py               唯一的配置来源：类别、裁脸和校准常量、模型注册表、lens 定义
-  engine_fer.py           MTCNN + ResNet-18 推理（共享、只读）
+  engine_fer.py           人脸检测、分类、中性表情校准
   tracker.py              每个连接一个的人脸跟踪器
   server.py               FastAPI：GET /config、GET /models、WebSocket /ws
   delta.py                时间线增量编码
@@ -127,10 +129,10 @@ training/                 数据采集、数据集合并、训练、Colab 笔记
                           （见 training/README_training.md）
 scripts/                  模型对比和自采数据评估
 tests/                    pytest 测试 + 前端单元测试（Node）
-final_outputs/            权重（v2 不在 git 里）和训练记录
+final_outputs/            权重（只有 v1 在 git 里）和训练记录
 ```
 
-`training/raw/` 和 `training/raw_face/` 是真人的人脸照片，永远不提交。
+`training/raw/` 和 `training/raw_face*/` 是真人的人脸照片，永远不提交。
 
 ## 测试
 
@@ -140,7 +142,7 @@ python -m pytest tests
 node --test tests/frontend/*.test.mjs   # 前端逻辑；装了 Node 18+ 时 pytest 也会顺带跑
 ```
 
-WebSocket 和裁脸一致性测试需要模型权重和 `facenet-pytorch`，缺少时会自动跳过。
+WebSocket 测试需要模型权重，裁脸一致性测试需要 `facenet-pytorch`，缺少时会自动跳过。
 
 ## 延伸阅读
 

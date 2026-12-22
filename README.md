@@ -7,7 +7,7 @@
 **Real-time facial expression recognition in the browser: one emotion model, several applications**
 
 ![Python](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)
-![PyTorch](https://img.shields.io/badge/PyTorch-ResNet18-EE4C2C?logo=pytorch&logoColor=white)
+![PyTorch](https://img.shields.io/badge/PyTorch-EfficientNet--B0-EE4C2C?logo=pytorch&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-WebSocket-009688?logo=fastapi&logoColor=white)
 ![Frontend](https://img.shields.io/badge/Frontend-vanilla%20ES%20modules-F7DF1E?logo=javascript&logoColor=black)
 
@@ -15,7 +15,7 @@
 
 AIT202 *Methods and Applications of Deep Learning* · Group 10 final project.
 
-One ResNet-18 emotion model, several applications ("lenses") on top of it. The browser streams webcam frames to a local FastAPI server; every face is detected, classified into 7 emotions, tracked across frames and shown live with per-person and group readouts.
+One EfficientNet-B0 emotion model, several applications ("lenses") on top of it. The browser streams webcam frames to a local FastAPI server; every face is detected, classified into 7 emotions, tracked across frames and shown live with per-person and group readouts.
 
 Classes: neutral · happiness · surprise · sadness · anger · disgust · fear.
 
@@ -26,10 +26,10 @@ Classes: neutral · happiness · surprise · sadness · anger · disgust · fear
 | Main navigation | **Live analysis** | Face reticles, reading for one person or the group average, 7 emotion channels, room timeline with dominant-emotion switches | m3 |
 | Main navigation | **Session record** | Start / Stop a recording, then a verdict (positive / neutral / negative share, satisfaction). Switch between *One person* and *Everyone* | m1 / m6 |
 | More menu | Speech coach | Timed practice (10 s – 3 min), then metrics and tips (AI tips if an LLM key is configured, otherwise rule-based) | m4 |
-| More menu | Code Red | Alert when anger or stress spikes or stays high in the room | m2 |
+| More menu | Code Red | Alert when anger, disgust or fear spikes or stays high on any face | m2 |
 | More menu | Mimic game | Copy the target expression before the time runs out | m5 |
 | More menu | Model compare | Generic vs personalized model on the same face | m7 |
-| Settings (top right) | Model, performance, sharing | Pick the model (locked while a session records), see frames per second and round-trip time | — |
+| Settings (top right) | Model, neutral baseline, performance, sharing | Pick the model (locked while a session records), correct one person's resting face, see frames per second and round-trip time | — |
 
 Click a face to follow that person; click empty space to go back to the group. A link such as `http://localhost:8000/#session` opens a view directly.
 
@@ -40,12 +40,12 @@ Requirements: a webcam; Python 3.10 or 3.11; Chrome, Edge or Safari. An NVIDIA G
 ```bash
 conda create -n emotion-demo python=3.11 -y
 conda activate emotion-demo
-# PyTorch: pick the build for your machine, e.g. NVIDIA CUDA 12.4
-pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
+# PyTorch: pick the build for your machine. NVIDIA: CUDA 12.8 (RTX 50 cards need 12.8 or newer)
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
 pip install -r requirements.txt
 ```
 
-**Model weights** (`*.pt`, ≈ 45 MB each): the repository contains only the old v1 weights (`final_outputs/*.pt`). The v2 weights the app uses by default (`final_outputs/v2/*.pt`) are not in git — copy that folder from the group's shared drive. Without it the app still starts, on the v1 model.
+**Model weights** (`*.pt`): the repository contains only the old v1 weights (`final_outputs/*.pt`). The v7 weights the app uses by default (`final_outputs/v7_kd/*.pt`, ≈ 16 MB each) are not in git — copy that folder from the group's shared drive. Without it the app falls back to v2 (`final_outputs/v2/`, also not in git), then to v1.
 
 ```bash
 python main.py
@@ -70,33 +70,35 @@ Privacy: frames are analysed in memory and never written to disk.
 
 | Model (Settings → Emotion model) | File |
 |---|---|
-| General v2 — default | `final_outputs/v2/best.pt` |
-| Personalized user1 … user6 | `final_outputs/v2/personalized_user*.pt` (fine-tuned from v2 for one person) |
+| General v7 — default (EfficientNet-B0, distilled from v4 and v6) | `final_outputs/v7_kd/best.pt` |
+| Personalized user1 … user6 | `final_outputs/v7_kd/personalized_user*.pt` (fine-tuned from v7 for one person) |
+| General v2 (ResNet-18), v4, v6 (DINOv2, slower) — optional, for comparison | `final_outputs/v2/`, `v4/`, `v6_dinov2/` |
 | General v1 — old, for comparison | `final_outputs/best.pt` |
 
-General v2, test sets (from `final_outputs/v2/history.json`):
+General v7, test sets (from `final_outputs/v7_kd/history.json`; v2 in brackets):
 
 | Test set | Accuracy | Macro-F1 | Images |
 |---|---|---|---|
-| RAF-DB official test | 83.1% | 0.76 | 3068 |
-| FER+ official test | 82.0% | 0.69 | 3536 |
-| Own webcam data, held-out person (user5) | 40.0% | 0.35 | 110 |
-| … same, grouped as positive / neutral / negative | 62.7% | — | 110 |
+| RAF-DB official test | 87.6% (83.1%) | 0.80 (0.76) | 3068 |
+| FER+ official test | 82.7% (82.0%) | 0.70 (0.69) | 3536 |
+| Own webcam data, held-out person (user5) | 51.8% (40.0%) | 0.49 (0.35) | 110 |
+| … same, grouped as positive / neutral / negative | 53.6% (62.7%) | — | 110 |
 
 How to read these numbers:
 
-- On public photo datasets the model is solid; on a **new person in front of our webcam it is much weaker**. Sadness (0% recall) and anger (7%) are almost never recognised there. With only 110 test images the 40% has a 95% interval of about 31–49%.
-- Measured through the app's own pipeline (`scripts/compare_models.py`), v2 is significantly better than v1 on the validation person, but the gain on the held-out person is **not statistically significant** (macro-F1 0.239 → 0.262, 95% CI −0.074 … +0.122).
-- Confidence values are calibrated (expected calibration error 0.016): "60%" in the UI is right about 60% of the time.
-- A personalized model helps the person it was tuned for (user1 57% → 69%, user5 41% → 68% on that person's held-out captures; small samples).
+- On public photo datasets the model is solid; on a **new person in front of our webcam it is much weaker**. Sadness and disgust were never recognised there (0 of 15 each). With only 110 test images the 52% has a 95% interval of about 43–61%.
+- **v7 is not better for everyone.** Through the app's own pipeline (`scripts/eval_loso.py --compare`, bootstrap over capture bursts), macro-F1 rises on user5 (0.31 → 0.53, 95% CI of the gain +0.10 … +0.33) and falls on user1, the validation person (0.48 → 0.35, −0.20 … −0.05). user5 has been compared across all versions, so it is no longer a fully independent test.
+- Confidence values are calibrated on validation data that is mostly public photos (expected calibration error 0.010 on the mostly public test sets). How well "60%" holds in front of a webcam has not been measured.
+- Personalization is not a reliable gain: user1 62% → 75% and user5 59% → 68% on held-out captures of that person, no improvement for the other four (15–93 images each).
 - The bottleneck is the self-captured data: 6 people, posed and subtle expressions. Details and next steps: [改进方案.md](改进方案.md).
 
 ## How it works
 
 ```
 Browser webcam ── JPEG frame (binary WebSocket, backpressure: ≤ 2 in flight)
-  → MTCNN face detection → crop with the model's own crop rule → 224×224
-  → ResNet-18 → calibrated 7-class softmax
+  → YuNet face detection → 5-point alignment, as in training → 224×224
+  → EfficientNet-B0 (image + mirror image) → calibrated 7-class softmax
+    (v1 / v2 comparison models: MTCNN, their own crop rule, ResNet-18)
   → per-connection tracker (IoU matching + exponential smoothing, stable IDs)
   → active lens (m1 … m7) builds its output; long timelines are sent as deltas
   → browser draws reticles, readouts and charts (once per animation frame)
@@ -111,7 +113,7 @@ main.py                   launcher (--share / --port / --no-browser)
 backend/
   config.py               single source of truth: classes, crop and calibration
                           constants, model registry, lens definitions
-  engine_fer.py           MTCNN + ResNet-18 inference (shared, read-only)
+  engine_fer.py           detection, classification, neutral calibration
   tracker.py              per-connection face tracker
   server.py               FastAPI app: GET /config, GET /models, WebSocket /ws
   delta.py                incremental timeline encoding
@@ -129,10 +131,10 @@ training/                 data capture, dataset merge, training, Colab notebooks
                           (see training/README_training.md)
 scripts/                  model comparison and self-data evaluation
 tests/                    pytest suite + frontend unit tests (Node)
-final_outputs/            weights (not in git) and training histories
+final_outputs/            weights (only v1 in git) and training histories
 ```
 
-`training/raw/` and `training/raw_face/` contain face photos of real people and are never committed.
+`training/raw/` and `training/raw_face*/` contain face photos of real people and are never committed.
 
 ## Tests
 
@@ -142,7 +144,7 @@ python -m pytest tests
 node --test tests/frontend/*.test.mjs   # frontend logic; pytest also runs it when Node 18+ is installed
 ```
 
-The WebSocket and crop-consistency tests need the model weights and `facenet-pytorch`; they skip themselves when those are missing.
+The WebSocket tests need the model weights and the crop-consistency tests need `facenet-pytorch`; they skip themselves when those are missing.
 
 ## Further reading
 
