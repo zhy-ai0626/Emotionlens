@@ -26,7 +26,7 @@ class MimicGameLens(BaseLens):
         self._round = 0
         self._best = 0
         self._game_over = False
-        self._pick_new_target(time.time())
+        self._pick_new_target(self.start_ts if self._clock_mode == "external" else time.time())
 
     def _on_reset(self):
         self._on_start()
@@ -47,7 +47,7 @@ class MimicGameLens(BaseLens):
         self._round += 1
 
     def get_output(self, ts: float) -> dict:
-        now = time.time()
+        now = self._now(ts)
 
         if self.state != "running":
             return {

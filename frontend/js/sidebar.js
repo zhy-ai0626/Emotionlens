@@ -80,10 +80,12 @@ export class Sidebar {
     }
     el.display.style.setProperty('--emo-color', face ? emotionColor(dominant) : 'var(--rule-strong)');
     setText(el.name, face ? capitalize(dominant) : 'No faces');
-    const valence = face ? (VALENCE[dominant] || 'neutral') : 'none';
-    setText(el.badge, face ? capitalize(valence) : 'Waiting');
+    const conf = face ? Number(probs[dominant] ?? face.conf ?? 0) : 0;
+    const uncertain = !!face && (!!face.uncertain || conf < 0.45);
+    const valence = face ? (uncertain ? 'neutral' : (VALENCE[dominant] || 'neutral')) : 'none';
+    setText(el.badge, face ? (uncertain ? 'Uncertain' : capitalize(valence)) : 'Waiting');
     if (el.badge.dataset.valence !== valence) el.badge.dataset.valence = valence;
-    setText(el.pct, `${face ? pct(probs[dominant] ?? face.conf) : 0}%`);
+    setText(el.pct, `${face ? pct(conf) : 0}%`);
 
     const top3 = new Set([...EMOTIONS].sort((a, b) => (probs[b] || 0) - (probs[a] || 0)).slice(0, 3));
     for (const emo of EMOTIONS) {

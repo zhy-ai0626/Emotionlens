@@ -275,6 +275,35 @@ function initSettings() {
   });
   $('settings-close').addEventListener('click', () => dialog.close());
   dialog.addEventListener('click', (e) => { if (e.target === dialog) dialog.close(); });   // backdrop
+  $('calib-neutral-btn')?.addEventListener('click', () => {
+    send({ type: 'calibrate_neutral', action: 'start' });
+  });
+  $('calib-neutral-clear')?.addEventListener('click', () => {
+    send({ type: 'calibrate_neutral', action: 'clear' });
+  });
+}
+
+function updateNeutralCalib(msg) {
+  const btn = $('calib-neutral-btn');
+  const clr = $('calib-neutral-clear');
+  const txt = $('calib-neutral-status');
+  if (!btn || !txt) return;
+  if (msg.status === 'collecting') {
+    btn.disabled = true;
+    btn.textContent = `Calibrating… ${Math.round((msg.progress || 0) * 100)}%`;
+    setHidden(clr, true);
+    setText(txt, 'Hold a relaxed neutral face for ~3 seconds…');
+  } else if (msg.status === 'active') {
+    btn.disabled = false;
+    btn.textContent = 'Recalibrate neutral (3s)';
+    setHidden(clr, false);
+    setText(txt, `Calibrated (${msg.samples || 0} resting frames applied).`);
+  } else {
+    btn.disabled = false;
+    btn.textContent = 'Calibrate neutral (3s)';
+    setHidden(clr, true);
+    setText(txt, 'Not calibrated — hold a relaxed neutral face for 3s to reduce personal resting-face bias.');
+  }
 }
 
 /* ═══════════════ Server messages ═══════════════ */
@@ -294,12 +323,14 @@ function onClose() {
   state.connected = false;
   state.faces = [];              // don't leave frozen reticles over the live video
   setConnection(false, 'Reconnecting…');
+  updateNeutralCalib({ status: 'idle' });
   scheduleRender();
 }
 
 function onMessage(msg) {
   switch (msg.type) {
     case 'result': onResult(msg); break;
+    case 'neutral_calib': updateNeutralCalib(msg); break;
     case 'model_changed':
       if (picker.handleChanged(msg)) {
         focus.clear();           // new model = new tracker = new track IDs

@@ -21,16 +21,30 @@ class BaseLens:
     def __init__(self):
         self.state = "idle"        # idle | running | done | generating
         self.duration = 0          # selected duration in seconds
-        self.start_ts = 0.0        # absolute time when "running" began (time.time())
+        self.start_ts = 0.0        # absolute time when "running" began
+        self._clock_mode = "wall"  # "wall" | "external" (for deterministic replay)
+        self._last_ts = 0.0
         self._history = deque()    # [{ts, faces}], oldest on the left
+
+    def _now(self, ts: float | None = None) -> float:
+        if self._clock_mode == "external" and ts is not None:
+            self._last_ts = float(ts)
+            return self._last_ts
+        return time.time()
 
     # ── Control protocol ──────────────────────────────────────
 
-    def handle_control(self, action: str, duration: int | None = None):
+    def handle_control(self, action: str, duration: int | None = None, ts: float | None = None):
         """Handle start/stop/reset control messages from frontend."""
         if action == "start":
             self.state = "running"
-            self.start_ts = time.time()
+            if ts is not None:
+                self._clock_mode = "external"
+                self.start_ts = float(ts)
+                self._last_ts = float(ts)
+            else:
+                self._clock_mode = "wall"
+                self.start_ts = time.time()
             if duration is not None:
                 self.duration = duration
             self._history.clear()
@@ -42,6 +56,8 @@ class BaseLens:
             self.state = "idle"
             self.duration = 0
             self.start_ts = 0.0
+            self._clock_mode = "wall"
+            self._last_ts = 0.0
             self._history.clear()
             self._on_reset()
 
@@ -53,6 +69,8 @@ class BaseLens:
 
     def add_frame(self, ts: float, faces: list):
         """Store a frame for this lens's private buffer."""
+        if self._clock_mode == "external":
+            self._last_ts = float(ts)
         self._history.append({"ts": ts, "faces": faces})
         # Drop expired entries from the left: amortised O(1) per frame
         # (was a full list rebuild every frame).
@@ -97,7 +115,8 @@ class BaseLens:
         """Seconds elapsed since start (0 if idle)."""
         if self.state not in ("running", "done", "generating"):
             return 0.0
-        return time.time() - self.start_ts
+        now = self._last_ts if self._clock_mode == "external" else time.time()
+        return max(0.0, now - self.start_ts)
 
     @property
     def remaining(self) -> float:

@@ -44,7 +44,16 @@ NORM_STD       = [0.229, 0.224, 0.225]
 #                          2026-12; measured to suit them best, see 改进方案.md)
 CROP_RULE_FACENET = "facenet_margin20_224"
 CROP_RULE_LEGACY  = "fixed_margin20"
+CROP_RULE_YUNET_ALIGN = "yunet_align5_224"
 CROP_MARGIN_PX    = 20
+
+YUNET_MODEL_PATH = os.path.abspath(
+    os.path.join(os.path.dirname(__file__), "assets", "face_detection_yunet.onnx")
+)
+USE_TTA = os.getenv("EMO_TTA", "1").lower() not in ("0", "false", "no")
+UNCERTAIN_CONF_THRESH = 0.45
+NEUTRAL_CALIB_ALPHA   = 1.0
+NEUTRAL_CALIB_SAMPLES = 20
 
 # Calibration fallback for checkpoints without a fitted "calibration" entry
 # (new checkpoints carry a temperature fitted on val by train.py)
@@ -65,18 +74,20 @@ TRACK_IOU_THRESH = 0.25  # min IoU to match a detection to a track
 # ═══════════════════════════════════════════════════════════════
 # 1.5 Model registry (default via env var EMO_MODEL)
 # ═══════════════════════════════════════════════════════════════
-#   best         — v2/best.pt: generic ResNet-18 retrained on audited data
-#                  (official FER+ / RAF-DB splits, crop rule stored in the
-#                  checkpoint, fitted temperature calibration)
-#   user1..user6 — v2/personalized_user*.pt, fine-tuned from v2/best.pt
-#   best_v1      — the original best.pt, kept only for side-by-side checks
-#                  (legacy fixed-margin crop, hand-set logit bias)
-# The v1 personalized checkpoints stay on disk but are not loaded.
+#   best         — v7_kd/best.pt when present: ENet-B0 distilled from
+#                  (0.5*v4 + 0.5*v6_dinov2) with YuNet 5-pt alignment & fitted
+#                  temperature calibration; falls back to v2/best.pt otherwise.
+#   user1..user6 — v7_kd/personalized_user*.pt (or v2 fallback per user)
+#   v6_dinov2    — optional DINOv2-Base Reg4 high-accuracy model
+#   v4           — optional ENet-B0 AffectNet teacher baseline
+#   best_v2      — v2/best.pt (ResNet-18 comparison baseline when v7 is active)
+#   best_v1      — legacy v1 best.pt (kept for side-by-side checks)
 MODEL_BACKEND = os.getenv("EMO_MODEL", "best")
 
 _FINAL_OUTPUTS = os.path.abspath(
     os.path.join(os.path.dirname(__file__), "..", "final_outputs")
 )
+
 
 def _resnet18_entry(relpath, label):
     return {
@@ -86,16 +97,62 @@ def _resnet18_entry(relpath, label):
         "label": label,
     }
 
-MODEL_REGISTRY = {
-    "best":    _resnet18_entry("v2/best.pt", "General v2 (retrained)"),
-    "user1":   _resnet18_entry("v2/personalized_user1.pt", "Personalized · user1"),
-    "user2":   _resnet18_entry("v2/personalized_user2.pt", "Personalized · user2"),
-    "user3":   _resnet18_entry("v2/personalized_user3.pt", "Personalized · user3"),
-    "user4":   _resnet18_entry("v2/personalized_user4.pt", "Personalized · user4"),
-    "user5":   _resnet18_entry("v2/personalized_user5.pt", "Personalized · user5"),
-    "user6":   _resnet18_entry("v2/personalized_user6.pt", "Personalized · user6"),
-    "best_v1": _resnet18_entry("best.pt", "General v1 (old, for comparison)"),
-}
+
+def _v7_entry(relpath, label):
+    return {
+        "architecture": "timm:tf_efficientnet_b0.ns_jft_in1k",
+        "path": os.path.join(_FINAL_OUTPUTS, relpath),
+        "state_key": "model_state",
+        "label": label,
+    }
+
+
+_HAS_V7 = os.path.exists(os.path.join(_FINAL_OUTPUTS, "v7_kd", "best.pt"))
+
+if _HAS_V7:
+    MODEL_REGISTRY = {
+        "best": _v7_entry("v7_kd/best.pt", "General v7 · ENet-B0 KD"),
+    }
+    for _i in range(1, 7):
+        _ukey = f"user{_i}"
+        _v7_user = f"v7_kd/personalized_{_ukey}.pt"
+        if os.path.exists(os.path.join(_FINAL_OUTPUTS, _v7_user)):
+            MODEL_REGISTRY[_ukey] = _v7_entry(_v7_user, f"Personalized · {_ukey}")
+        else:
+            MODEL_REGISTRY[_ukey] = _resnet18_entry(
+                f"v2/personalized_{_ukey}.pt", f"Personalized · {_ukey}"
+            )
+    if os.path.exists(os.path.join(_FINAL_OUTPUTS, "v2", "best.pt")):
+        MODEL_REGISTRY["best_v2"] = _resnet18_entry(
+            "v2/best.pt", "General v2 (ResNet-18, comparison)"
+        )
+else:
+    MODEL_REGISTRY = {
+        "best": _resnet18_entry("v2/best.pt", "General v2 (retrained)"),
+        **{
+            f"user{i}": _resnet18_entry(
+                f"v2/personalized_user{i}.pt", f"Personalized · user{i}"
+            )
+            for i in range(1, 7)
+        },
+    }
+
+MODEL_REGISTRY["best_v1"] = _resnet18_entry("best.pt", "General v1 (old, for comparison)")
+
+if os.path.exists(os.path.join(_FINAL_OUTPUTS, "v6_dinov2", "best.pt")):
+    MODEL_REGISTRY["v6_dinov2"] = {
+        "architecture": "timm:vit_base_patch14_reg4_dinov2.lvd142m",
+        "path": os.path.join(_FINAL_OUTPUTS, "v6_dinov2", "best.pt"),
+        "state_key": "model_state",
+        "label": "General v6 · DINOv2-Base (high-acc)",
+    }
+if os.path.exists(os.path.join(_FINAL_OUTPUTS, "v4", "best.pt")):
+    MODEL_REGISTRY["v4"] = {
+        "architecture": "timm:tf_efficientnet_b0.ns_jft_in1k",
+        "path": os.path.join(_FINAL_OUTPUTS, "v4", "best.pt"),
+        "state_key": "model_state",
+        "label": "General v4 · ENet-B0 (AffectNet)",
+    }
 
 # ═══════════════════════════════════════════════════════════════
 # 2. Lens registry — served to the frontend by GET /config

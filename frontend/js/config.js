@@ -6,7 +6,7 @@
 
 export const CAPTURE_W = 640;
 export const CAPTURE_H = 480;          // capture keeps the camera's aspect ratio, short side ≤ 480
-export const JPEG_Q = 0.6;
+export const JPEG_Q = 0.8;
 export const MAX_INFLIGHT = 2;         // backpressure: frames awaiting a reply
 export const FALLBACK_INTERVAL = 16;   // ms, when requestVideoFrameCallback is missing
 

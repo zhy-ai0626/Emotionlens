@@ -8,7 +8,7 @@ import { fetchModels } from '../models.js';
 const GENERIC_KEY = 'best';
 const MODEL_COLORS = { [GENERIC_KEY]: '#f472b6' };   // generic = magenta
 const PERSONALIZED_COLOR = '#67e8f9';                // personalized = accent
-const SHORT_NAMES = { [GENERIC_KEY]: 'v2 best.pt' };
+const SHORT_NAMES = { [GENERIC_KEY]: 'Generic (best)' };
 const FOCUS_GRACE_S = 5;                             // = FOCUS_GRACE_S in l7_compare.py
 const LOCAL_FOCUS_GRACE_MS = 1500;
 

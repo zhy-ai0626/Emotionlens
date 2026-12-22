@@ -134,6 +134,14 @@
         <p class="field-help" id="model-help">The generic model works for everyone; a personalized model is tuned to one person. Locked while a session is recording.</p>
       </section>
       <section class="drawer__section">
+        <h3 class="field-label">Neutral baseline</h3>
+        <div style="display:flex;gap:8px;align-items:center;margin-bottom:6px;">
+          <button class="btn btn--ghost" type="button" id="calib-neutral-btn">Calibrate neutral (3s)</button>
+          <button class="btn btn--ghost" type="button" id="calib-neutral-clear" hidden>Reset</button>
+        </div>
+        <p class="field-help" id="calib-neutral-status">Not calibrated — hold a relaxed neutral face for 3s to reduce personal resting-face bias.</p>
+      </section>
+      <section class="drawer__section">
         <h3 class="field-label">Performance</h3>
         <dl class="stat-list">
           <div><dt>Results per second</dt><dd id="fps-badge">0</dd></div>

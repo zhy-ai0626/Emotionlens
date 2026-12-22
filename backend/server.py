@@ -34,7 +34,7 @@ from fastapi.staticfiles import StaticFiles
 
 from backend.config import EMO_CLASSES, LENS_DEFS, MODEL_REGISTRY
 from backend.delta import DeltaState
-from backend.engine_fer import EngineFER, FaceTracker
+from backend.engine_fer import EngineFER, FaceTracker, NeutralCalibrator
 from backend.lenses.l1_cafeteria import CafeteriaMoodLens
 from backend.lenses.l2_code_red import CodeRedLens
 from backend.lenses.l3_audience import AudienceReactionsLens
@@ -124,14 +124,14 @@ async def _run_inference(fn, *args):
     return await loop.run_in_executor(_INFER_POOL, fn, *args)
 
 
-def _decode_and_detect(jpeg: bytes, tracker, model_key):
+def _decode_and_detect(jpeg: bytes, tracker, model_key, neutral_calibrator=None):
     """Worker-thread job: JPEG decode + detection + classification.
     Decoding here (not in the receive loop) means frames that get dropped
     from the queue are never decoded at all."""
     img = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
     if img is None:
         return None, []
-    return img, engine.process_frame(img, tracker, model_key)
+    return img, engine.process_frame(img, tracker, model_key, neutral_calibrator=neutral_calibrator)
 
 
 async def _finalize(lens):
@@ -154,6 +154,7 @@ async def websocket_endpoint(websocket: WebSocket):
     current_mode = "m0"
     focus_track_id = None
     tracker = FaceTracker()
+    neutral_calibrator = NeutralCalibrator()
     model_key = engine.default_key
     deltas = DeltaState()            # see backend/delta.py
     frame_queue: asyncio.Queue = asyncio.Queue(maxsize=1)   # newest frame only
@@ -206,7 +207,12 @@ async def websocket_endpoint(websocket: WebSocket):
             ts, client_ts, jpeg, mode = await frame_queue.get()
             try:
                 active_key = model_key
-                img, faces = await _run_inference(_decode_and_detect, jpeg, tracker, active_key)
+                was_collecting = neutral_calibrator.collecting
+                img, faces = await _run_inference(
+                    _decode_and_detect, jpeg, tracker, active_key, neutral_calibrator
+                )
+                if was_collecting:
+                    await websocket.send_json({"type": "neutral_calib", **neutral_calibrator.state_dict()})
                 if img is None:   # undecodable frame: ack it so the client moves on
                     await websocket.send_json({"type": "dropped", "ts": client_ts})
                     continue
@@ -266,6 +272,8 @@ async def websocket_endpoint(websocket: WebSocket):
                         # using the old one on the worker thread; IDs continue
                         # so a stale focus id can't hit a new face.
                         tracker = FaceTracker(start_id=tracker.next_id)
+                        neutral_calibrator.clear()
+                        await websocket.send_json({"type": "neutral_calib", **neutral_calibrator.state_dict()})
                     await websocket.send_json(
                         {"type": "model_changed", "key": model_key, "label": label})
                 except ValueError as e:
@@ -290,6 +298,14 @@ async def websocket_endpoint(websocket: WebSocket):
                 key = data.get("key", "user1")
                 if key in MODEL_REGISTRY:
                     lenses["m7"].set_personalized(key)
+
+            elif kind == "calibrate_neutral":
+                act = data.get("action", "start")
+                if act == "start":
+                    neutral_calibrator.start()
+                elif act == "clear":
+                    neutral_calibrator.clear()
+                await websocket.send_json({"type": "neutral_calib", **neutral_calibrator.state_dict()})
 
             elif kind == "frame":                   # legacy base64 text frame
                 try:

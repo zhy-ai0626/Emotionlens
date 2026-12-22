@@ -33,10 +33,10 @@ class AudienceReactionsLens(BaseLens):
         self._last_snapshot_t = 0.0
 
     def _on_start(self):
-        self._start_clock = time.time()
+        self._start_clock = self.start_ts if self._clock_mode == "external" else time.time()
 
     def get_output(self, ts: float) -> dict:
-        now = time.time()
+        now = self._now(ts)
         elapsed = round(now - self._start_clock, 1) if self._start_clock else 0.0
 
         empty_probs = {e: 0.0 for e in EMO_CLASSES}

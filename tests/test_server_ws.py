@@ -1,6 +1,6 @@
 """Integration: HTTP endpoints + WebSocket protocol against the real app.
 
-Loads the real models and MTCNN, so it is skipped when either is missing.
+Loads the real models and YuNet (no facenet_pytorch required).
 """
 import json
 import struct
@@ -11,15 +11,23 @@ import pytest
 
 from conftest import ROOT
 
-pytest.importorskip("facenet_pytorch")
 cv2 = pytest.importorskip("cv2")
-if not (ROOT / "final_outputs" / "v2" / "best.pt").exists():
+_HAS_V7 = (ROOT / "final_outputs" / "v7_kd" / "best.pt").exists()
+_HAS_V2 = (ROOT / "final_outputs" / "v2" / "best.pt").exists()
+if not (_HAS_V7 or _HAS_V2):
     pytest.skip("model weights not present (final_outputs/*.pt)", allow_module_level=True)
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from backend.config import EMO_CLASSES, LENS_DEFS  # noqa: E402
-from backend.config import CROP_RULE_FACENET as CROP_RULE, CROP_RULE_LEGACY  # noqa: E402
+from backend.config import (  # noqa: E402
+    CROP_RULE_FACENET as CROP_RULE,
+    CROP_RULE_LEGACY,
+    CROP_RULE_YUNET_ALIGN,
+    EMO_CLASSES,
+    LENS_DEFS,
+    NEUTRAL_CALIB_SAMPLES,
+    TRACK_MIN_HITS,
+)
 from backend.server import LENS_CLASSES, app, engine  # noqa: E402
 
 client = TestClient(app)
@@ -53,14 +61,20 @@ def test_models_endpoint():
     assert all(m["available"] for m in data["models"])
 
 
-def test_registry_serves_v2_and_keeps_v1_for_comparison():
+def test_registry_serves_active_best_and_keeps_legacy_for_comparison():
     keys = {m["key"]: m for m in client.get("/models").json()["models"]}
     assert all(keys[k]["available"] for k in keys)
-    # v2 checkpoints carry their own crop rule and fitted calibration
-    for k in ["best"] + [f"user{i}" for i in range(1, 7)]:
-        assert engine._meta[k]["crop_rule"] == CROP_RULE, k
-        assert engine._meta[k]["calibration"]["temperature"] != 1.5, k
-    # the old model keeps its legacy crop and hand-set bias
+    if _HAS_V7:
+        for k in ["best"] + [f"user{i}" for i in range(1, 7)]:
+            assert engine._meta[k]["crop_rule"] == CROP_RULE_YUNET_ALIGN, k
+            assert engine._meta[k]["calibration"]["temperature"] != 1.5, k
+        if "best_v2" in engine._meta:
+            assert engine._meta["best_v2"]["crop_rule"] == CROP_RULE
+    else:
+        for k in ["best"] + [f"user{i}" for i in range(1, 7)]:
+            assert engine._meta[k]["crop_rule"] == CROP_RULE, k
+            assert engine._meta[k]["calibration"]["temperature"] != 1.5, k
+    # the old v1 model keeps its legacy crop and hand-set bias
     assert engine._meta["best_v1"]["crop_rule"] == CROP_RULE_LEGACY
 
 
@@ -70,6 +84,8 @@ def test_set_model_rejects_paths_and_accepts_registry_keys():
         assert ws.receive_json()["type"] == "model_error"
         ws.send_text(json.dumps({"type": "set_model", "key": "user2"}))
         msg = ws.receive_json()
+        if msg["type"] == "neutral_calib":
+            msg = ws.receive_json()
         assert msg == {"type": "model_changed", "key": "user2", "label": "Personalized · user2"}
 
 
@@ -101,3 +117,51 @@ def test_m3_timeline_is_delta_encoded():
         ws.send_bytes(_frame_msg(_jpeg()))
         out = ws.receive_json()["mode_output"]
         assert out["timeline"].get("$delta") == 1
+
+
+def test_real_face_ws_inference_and_neutral_calibration():
+    imgs = sorted(
+        p for p in (ROOT / "training" / "raw" / "user5").rglob("*.jpg")
+        if not p.name.startswith("._")
+    )
+    if not imgs:
+        pytest.skip("no sample face image under training/raw/user5")
+    face_img = cv2.imread(str(imgs[0]))
+    canvas = np.full((480, 640, 3), 200, np.uint8)
+    h, w = face_img.shape[:2]
+    s = min(320 / h, 320 / w)
+    f = cv2.resize(face_img, (int(w * s), int(h * s)))
+    canvas[80:80 + f.shape[0], 160:160 + f.shape[1]] = f
+    jpeg = cv2.imencode(".jpg", canvas)[1].tobytes()
+
+    with client.websocket_connect("/ws") as ws:
+        ws.send_text(json.dumps({"type": "calibrate_neutral", "action": "start"}))
+        calib_msg = ws.receive_json()
+        assert calib_msg["type"] == "neutral_calib" and calib_msg["status"] == "collecting"
+
+        last_res = None
+        last_calib = calib_msg
+        n_frames = max(TRACK_MIN_HITS, NEUTRAL_CALIB_SAMPLES)
+        for _ in range(n_frames):
+            ws.send_bytes(_frame_msg(jpeg))
+            while True:
+                msg = ws.receive_json()
+                if msg["type"] == "neutral_calib":
+                    last_calib = msg
+                elif msg["type"] == "result":
+                    last_res = msg
+                    break
+
+        assert last_res is not None
+        assert last_res["model_key"] == "best"
+        assert len(last_res["faces"]) >= 1
+        face0 = last_res["faces"][0]
+        assert face0["dominant"] in EMO_CLASSES
+        assert 0.0 <= face0["conf"] <= 1.0
+        assert isinstance(face0["uncertain"], bool)
+        assert abs(sum(face0["probs"].values()) - 1.0) < 1e-3
+        assert last_calib["status"] == "active"
+
+        ws.send_text(json.dumps({"type": "calibrate_neutral", "action": "clear"}))
+        cleared = ws.receive_json()
+        assert cleared["type"] == "neutral_calib" and cleared["status"] == "idle"

@@ -67,14 +67,14 @@ class CafeteriaMoodLens(BaseLens):
     def _on_reset(self):
         self._reset_state()
 
-    def handle_control(self, action: str, duration: int | None = None):
+    def handle_control(self, action: str, duration: int | None = None, ts: float | None = None):
         # Manual-only session: Stop = finalize with a verdict, not wipe.
         # User picks the session length; the timer no longer auto-ends.
         if action == "stop" and self.state == "running":
             self._result = self._make_result()
             self.state = "done"
             return
-        super().handle_control(action, duration)
+        super().handle_control(action, duration, ts=ts)
 
     # ── Timing overrides (pause-aware) ────────────────────────
     def _snapshot_interval(self) -> float:
@@ -84,9 +84,10 @@ class CafeteriaMoodLens(BaseLens):
     def elapsed(self) -> float:
         if self.state not in ("running", "done"):
             return 0.0
-        base = time.time() - self.start_ts - self._pause_accum
+        now = self._last_ts if self._clock_mode == "external" else time.time()
+        base = now - self.start_ts - self._pause_accum
         if self._focus_lost_since is not None:
-            base -= (time.time() - self._focus_lost_since)
+            base -= (now - self._focus_lost_since)
         return max(0.0, base)
 
     # ── Frame ingest (server has already filtered to focus track) ──
@@ -94,7 +95,7 @@ class CafeteriaMoodLens(BaseLens):
         if self.state != "running":
             return
 
-        now = time.time()
+        now = self._now(ts)
         if not faces:
             # Focus is gone this frame
             if self._focus_lost_since is None:
@@ -180,8 +181,9 @@ class CafeteriaMoodLens(BaseLens):
     # ── Frame-driven output ───────────────────────────────────
     def get_output(self, ts: float) -> dict:
         # Focus-loss timeout → force done
+        now = self._now(ts)
         if self.state == "running" and self._focus_lost_since is not None:
-            lost_dur = time.time() - self._focus_lost_since
+            lost_dur = now - self._focus_lost_since
             if lost_dur > self._FOCUS_LOST_TIMEOUT:
                 self.state = "done"
                 self._result = self._make_result()
@@ -200,7 +202,7 @@ class CafeteriaMoodLens(BaseLens):
         live_dist = {e: round(v / total_p, 4) for e, v in self._cum_probs.items()}
 
         paused = self._focus_lost_since is not None and self.state == "running"
-        pause_sec = round(time.time() - self._focus_lost_since, 1) if paused else 0.0
+        pause_sec = round(now - self._focus_lost_since, 1) if paused else 0.0
 
         out = {
             "state": self.state,
