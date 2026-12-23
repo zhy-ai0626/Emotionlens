@@ -91,5 +91,9 @@ They do download FER+ / RAF-DB themselves.
   `prepare_bundle.sh <path>/bundle_loso_v4.tar.gz` and put the file in
   `emotionlens_train/` on Drive. Summarize with
   `scripts/eval_loso.py --loso-dir`; results in `final_outputs/loso_v4/`.
+- `training/training/colab_bench_public.ipynb` — 23 public models on the self-captured photos
+  (about 7 h on an L4; finished models are skipped after a disconnect). Uses the
+  same bundle. Summarize with `scripts/compare_public_models.py`; results in
+  `final_outputs/public_models/`.
 - `training/training/colab_personalization.ipynb` — architecture ablation,
   leave-one-out personalization, lr ablation (1.5-2 h).
