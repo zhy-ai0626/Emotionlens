@@ -60,40 +60,35 @@ export class Sidebar {
     const probs = face?.probs || {};
     const dominant = face?.dominant || 'neutral';
 
-    setText(el.context, isGroup ? 'Group overview' : `Following person ${face.track_id}`);
-    setText(el.label, isGroup ? 'Group mood' : `Person ${face.track_id}`);
-    setText(el.meta,
-      !face ? 'Waiting for faces'
-        : isGroup ? `Average of ${faces.length} ${faces.length === 1 ? 'person' : 'people'}`
-          : focus.isLost ? 'Out of view, showing the last reading'
-            : 'Click empty space on the video to go back to the group');
-    if (el.clearFocus.hidden !== isGroup) el.clearFocus.hidden = isGroup;
+    setText(el.context, 'Group view');
+    el.context.hidden = !isGroup;
+    setText(el.label, isGroup ? 'Dominant emotion' : `Person ${face.track_id}${focus.isLost ? ' · Last reading' : ''}`);
+    setText(el.meta, !face ? '' : isGroup ? 'Select a face to follow'
+      : focus.isLost ? 'Out of view · last reading' : `Following person ${face.track_id}`);
+    el.clearFocus.hidden = isGroup;
 
     const shown = face ? dominant : null;
-    setGlyph(el.glyph, shown);
     if (shown !== this.lastDominant) {
-      // One short pulse when the reading changes — the only motion here.
       this.lastDominant = shown;
-      el.display.classList.remove('is-changed');
-      void el.display.offsetWidth;
-      el.display.classList.add('is-changed');
+      setGlyph(el.glyph, shown);
+      if (!face) el.glyph.querySelector('use').setAttribute('href', '#i-scan');
+      el.display.style.setProperty('--emo-color', face ? emotionColor(dominant) : 'var(--text-dim)');
+      setText(el.name, face ? capitalize(dominant) : 'Waiting for face');
     }
-    el.display.style.setProperty('--emo-color', face ? emotionColor(dominant) : 'var(--rule-strong)');
-    setText(el.name, face ? capitalize(dominant) : 'No faces');
     const conf = face ? Number(probs[dominant] ?? face.conf ?? 0) : 0;
     // The server decides for a person (the limit depends on the model); the group average has no flag.
     const uncertain = !!face && (face.uncertain ?? conf < LIMITS.uncertainBelow);
     const valence = face ? (uncertain ? 'neutral' : (VALENCE[dominant] || 'neutral')) : 'none';
     setText(el.badge, face ? (uncertain ? 'Uncertain' : capitalize(valence)) : 'Waiting');
     if (el.badge.dataset.valence !== valence) el.badge.dataset.valence = valence;
-    setText(el.pct, `${face ? pct(conf) : 0}%`);
+    setText(el.pct, face ? pct(conf) + '%' : '—');
 
     const top3 = new Set([...EMOTIONS].sort((a, b) => (probs[b] || 0) - (probs[a] || 0)).slice(0, 3));
     for (const emo of EMOTIONS) {
       const r = this.rows[emo];
       if (!r) continue;
       const v = pct(probs[emo]);
-      r.fill.style.width = `${v}%`;
+      r.fill.style.transform = `scaleX(${v / 100})`;
       setText(r.val, `${v}%`);
       r.row.classList.toggle('is-top', !!face && top3.has(emo));
     }

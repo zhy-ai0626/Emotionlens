@@ -84,7 +84,7 @@ export default {
         setText(refs.time, formatTimer(o.time_left, { countdown: true }));
 
         setHidden(refs.start, running || over);
-        refs.start.disabled = !!startingAt;
+        refs.start.disabled = refs.replay.disabled = !ctx.ready || !!startingAt;
         setText(refs.start, startingAt ? 'Starting…'
           : performance.now() < offlineUntil ? 'Not connected' : 'Start game');
         setHidden(refs.over, !over);

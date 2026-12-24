@@ -25,17 +25,17 @@ AIT202《深度学习方法与应用》第 10 组期末项目。
 |---|---|---|---|
 | 主导航 | **实时分析** | 人脸准星框、单人或全体平均读数、7 条情绪通道、带「主导情绪切换」标记的时间线 | m3 |
 | 主导航 | **会话记录** | 开始 / 结束一次记录，最后给出结论（正面 / 中性 / 负面占比、满意度），可切换「单人」和「全体」 | m1 / m6 |
-| More 菜单 | 演讲教练 | 计时练习（10 秒 – 3 分钟），结束后给出指标和建议（配置了 LLM 就用 AI 写，否则用内置规则） | m4 |
-| More 菜单 | Code Red | 现场有人愤怒、厌恶或恐惧突然升高、或持续偏高时报警 | m2 |
-| More 菜单 | 表情模仿游戏 | 在倒计时内做出目标表情 | m5 |
-| More 菜单 | 模型对比 | 通用模型和个性化模型看同一张脸的结果 | m7 |
-| 设置（右上角） | 模型、中性基线、性能、分享 | 选择模型（会话记录进行中会锁定）、校准某一个人的平静表情、查看每秒结果数和往返延迟 | — |
+| More tools 菜单 | 演讲教练 | 计时练习（10 秒 – 3 分钟），结束后给出指标和建议（配置了 LLM 就用 AI 写，否则用内置规则） | m4 |
+| More tools 菜单 | Code Red | 现场有人愤怒、厌恶或恐惧突然升高、或持续偏高时报警 | m2 |
+| More tools 菜单 | 表情模仿游戏 | 在倒计时内做出目标表情 | m5 |
+| More tools 菜单 | 模型对比 | 通用模型和个性化模型看同一张脸的结果 | m7 |
+| 工具栏和设置 | 模型、中性基线、性能、分享 | 选择模型（会话记录进行中会锁定）、校准某一个人的平静表情、查看每秒结果数和往返延迟 | — |
 
 点击一张脸就只看这个人；点击空白处回到全体。`http://localhost:8000/#session` 这样的链接可以直接打开某个视图。
 
 ## 快速开始
 
-需要：摄像头；Python 3.10 或 3.11；Chrome、Edge 或 Safari。建议有 NVIDIA 显卡或 Apple 芯片（MPS）；只用 CPU 时每秒不到 5 个结果。
+需要：摄像头；Python 3.10 或 3.11；Chrome、Edge 或 Safari。建议有 NVIDIA 显卡或 Apple 芯片（MPS）。CPU 速度取决于设备。
 
 ```bash
 conda create -n emotion-demo python=3.11 -y
@@ -51,7 +51,7 @@ pip install -r requirements.txt
 python main.py
 ```
 
-浏览器会打开 <http://localhost:8000>，允许使用摄像头即可。按 Ctrl+C 停止。
+浏览器会打开 <http://localhost:8000>，点击 **Start camera** 并允许使用摄像头。按 Ctrl+C 停止。
 
 | 参数 | 作用 |
 |---|---|
@@ -60,6 +60,7 @@ python main.py
 | `--share` | 另外开一个 `localtunnel` 公网链接（需要 Node.js / `npx`）。**这个链接没有登录**，拿到链接的人都能用，只在需要时打开 |
 | `EMO_DEVICE=cpu` | 强制指定分类模型的设备（默认顺序 cuda → mps → cpu） |
 | `EMO_MODEL=user3` | 新连接默认使用的模型（默认 `best`） |
+| `EMO_CPU_THREADS=1` | 服务端 PyTorch CPU 线程数。macOS 未设置 OMP_NUM_THREADS 时默认为 1 |
 | `EMO_LOG_LEVEL=DEBUG` | 输出更多后端日志（stderr） |
 
 演讲教练的 AI 建议：设置环境变量 `EMO_LLM_API_KEY`，再在项目根目录的 `config.local.json` 里写 `base_url` 和 `model`（兼容 OpenAI 接口的对话服务）。这个文件已被 git 忽略。
@@ -68,7 +69,7 @@ python main.py
 
 ## 模型与准确率
 
-| 模型（设置 → Emotion model） | 文件 |
+| 标题旁的模型选择器 | 文件 |
 |---|---|
 | General v7，默认（EfficientNet-B0，由 v4 和 v6 蒸馏而来） | `final_outputs/v7_kd/best.pt` |
 | Personalized user1 … user6 | `final_outputs/v7_kd/personalized_user*.pt`（在 v7 基础上为某一个人微调） |

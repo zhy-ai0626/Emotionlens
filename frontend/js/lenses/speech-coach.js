@@ -84,7 +84,7 @@ export default {
             : state === 'generating' ? 'Analyzing…' : state === 'done' ? 'Done!' : '--:--',
           startLabel: startingAt ? 'Starting…' : state === 'running' ? 'Running…'
             : state === 'generating' ? 'Analyzing…' : state === 'done' ? 'Retry' : 'Start',
-          startDisabled: !!startingAt || busy,
+          startDisabled: !ctx.ready || !!startingAt || busy,
           lockDurations: busy || !!startingAt,
         });
         setHidden(refs.hint, state !== 'idle');

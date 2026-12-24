@@ -106,7 +106,7 @@ export default {
           timer: running ? formatTimer(o.elapsed) : state === 'done' ? 'Done!' : '--:--',
           showStart: !running,
           startLabel: startingAt ? 'Starting…' : 'Start',
-          startDisabled: !!startingAt,
+          startDisabled: !ctx.ready || !!startingAt,
           showStop: running,
         });
 

@@ -12,7 +12,7 @@ import { emotionColor } from './config.js';
 import { pct, capitalize, withAlpha } from './dom.js';
 
 const FONT = '"IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace';
-const ACCENT = '#67e8f9';                  // = --accent
+const ACCENT = '#b0a1ff';                  // = --accent
 const CHIP_BG = 'rgba(7, 11, 18, 0.86)';   // = --bg at 86 %
 const WARN = '#fbbf24';                    // = --warn
 
@@ -150,17 +150,17 @@ export class Overlay {
     ctx.textBaseline = 'middle';
     const padX = Math.round(size * 0.7);
     const th = Math.round(size * 1.9);
-    let bottom = top;
+    let bottom = Math.max(top, lines.length * (th + 2));
     for (let i = lines.length - 1; i >= 0; i--) {
       const { text, color } = lines[i];
-      const tw = ctx.measureText(text).width + padX * 2 + 3;
+      const tw = Math.min(this.cssW, ctx.measureText(text).width + padX * 2 + 3);
       const lx = Math.max(0, Math.min(left, this.cssW - tw));
       const ly = Math.max(0, bottom - th);
       ctx.fillStyle = CHIP_BG;
       ctx.fillRect(lx, ly, tw, th);
       ctx.fillStyle = color;
       ctx.fillRect(lx, ly, 3, th);
-      ctx.fillText(text, lx + 3 + padX, ly + th / 2 + 1);
+      ctx.fillText(text, lx + 3 + padX, ly + th / 2 + 1, Math.max(1, tw - padX * 2 - 3));
       bottom = ly - 2;
     }
   }

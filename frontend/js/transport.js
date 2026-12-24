@@ -27,6 +27,7 @@ export class Transport {
     this.inflight = 0;
     this.encoding = false;            // a JPEG encode (toBlob) is running
     this.encodingSince = 0;
+    this.encodeId = 0;
     this.lastReplyTime = performance.now();
     this.retryDelay = RETRY_MIN_MS;
     this.retryTimer = null;
@@ -60,7 +61,7 @@ export class Transport {
     ws.onclose = () => {
       if (this.ws !== ws) return;
       this.inflight = 0;
-      this.encoding = false;
+      this.cancelEncode();
       this.latencyMs = null;
       this.onClose();
       this._scheduleReconnect();
@@ -116,7 +117,7 @@ export class Transport {
     const now = performance.now();
     if (this.encoding) {
       if (now - this.encodingSince < ENCODE_TIMEOUT_MS) return false;
-      this.encoding = false;
+      this.cancelEncode();
     }
     if (this.inflight >= this.maxInflight) {
       // Safety net: if replies stopped for a while, assume they're lost.
@@ -126,8 +127,16 @@ export class Transport {
     return true;
   }
 
+  // Ignore late toBlob callbacks after a stop, timeout or reconnection.
+  cancelEncode() {
+    this.encodeId++;
+    if (this.encoding) this.inflight = Math.max(0, this.inflight - 1);
+    this.encoding = false;
+  }
+
   /** Encode `canvas` as JPEG and send it. Call only after canSend(). */
   sendFrame(canvas, quality) {
+    const id = ++this.encodeId;
     const ts = Date.now() / 1000;
     this.encoding = true;
     this.encodingSince = performance.now();
@@ -139,6 +148,7 @@ export class Transport {
     try {
       // toBlob encodes off the main thread; binary skips base64 + JSON.
       canvas.toBlob((blob) => {
+        if (id !== this.encodeId) return;
         if (!blob || !this.isOpen) { release(); return; }
         this.encoding = false;
         const header = new ArrayBuffer(8);

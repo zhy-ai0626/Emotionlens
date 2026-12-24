@@ -4,22 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="color-scheme" content="dark" />
-  <meta name="theme-color" content="#070B12" />
+  <meta name="theme-color" content="#101017" />
   <title>EmotionLens — One Model, Many Lenses</title>
 
-  <!-- Fonts (see DESIGN.md): loaded without blocking the first paint; if
-       fonts.googleapis.com is slow or blocked the system fallback is used. -->
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link rel="stylesheet" media="print" onload="this.media='all'"
-        href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500;600&display=swap" />
-
-  <!-- Chart.js, pinned; `defer` keeps it off the critical path and still runs
-       it before main.js. If it fails to load, the charts show a note and the
-       rest of the app keeps working (js/charts.js). -->
-  <script defer src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.js"></script>
-
-  <link rel="stylesheet" href="styles.css?v=20" />
+  <link rel="stylesheet" href="styles.css" />
 </head>
 <body data-active-mode="m0">
 
@@ -28,6 +16,14 @@
     <defs>
       <!-- brand: a lens with a reticle -->
       <symbol id="i-mark" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4.5"/><path d="M12 1.5v4M12 18.5v4M1.5 12h4M18.5 12h4"/></symbol>
+      <symbol id="i-video" viewBox="0 0 24 24"><rect x="2" y="5" width="14" height="14" rx="3"/><path d="m16 10 6-3v10l-6-3"/></symbol>
+      <symbol id="i-expand" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5M4 15v5h5m6 0h5v-5"/></symbol>
+      <symbol id="i-chip" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="3"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3M9 9h6v6H9z"/></symbol>
+      <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v1"/></symbol>
+      <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M3 4v6h6M4 10a8.5 8.5 0 1 1 1 7"/></symbol>
+      <symbol id="i-latency" viewBox="0 0 24 24"><path d="M3 18a10 10 0 1 1 18 0M12 14l5-6"/><circle cx="12" cy="14" r="1.5"/></symbol>
+      <symbol id="i-pie" viewBox="0 0 24 24"><path d="M10 3a9 9 0 1 0 11 11H10zM14 2v8h8a10 10 0 0 0-8-8z"/></symbol>
+      <symbol id="i-scan" viewBox="0 0 24 24"><path d="M3 8V5q0-2 2-2h3m8 0h3q2 0 2 2v3m0 8v3q0 2-2 2h-3m-8 0H5q-2 0-2-2v-3M8 10V9m8 1V9m-8 6q4 3 8 0"/></symbol>
       <!-- ui -->
       <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></symbol>
       <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
@@ -63,58 +59,62 @@
 
   <!-- ═══════════════ HEADER ═══════════════ -->
   <header class="top-bar">
-    <a class="brand" href="#live" aria-label="EmotionLens — Live analysis">
-      <svg class="brand__mark" aria-hidden="true"><use href="#i-mark"/></svg>
-      <span class="brand__name">Emotion<b>Lens</b></span>
-    </a>
-    <div class="top-bar__right">
-      <div class="status-chip" id="conn-badge" role="status" aria-live="polite" title="Connecting…">
-        <span class="status-chip__dot" aria-hidden="true"></span>
-        <span class="conn-label">Connecting…</span>
+    <div class="header-inner">
+      <a class="brand" href="#live" aria-label="EmotionLens — Live analysis">
+        <svg class="brand__mark" viewBox="0 0 36 36" aria-hidden="true">
+          <defs><linearGradient id="brand-fill" x2="1" y2="1"><stop stop-color="#c3baff"/><stop offset="1" stop-color="#8061ff"/></linearGradient></defs>
+          <g fill="url(#brand-fill)" transform="translate(18 18)">
+            <path id="blade" d="M-14-9Q-9-17 1-17L8-6H-5Z"/>
+            <use href="#blade" transform="rotate(60)"/><use href="#blade" transform="rotate(120)"/>
+            <use href="#blade" transform="rotate(180)"/><use href="#blade" transform="rotate(240)"/><use href="#blade" transform="rotate(300)"/>
+          </g></svg>
+        <span class="brand__name">Emotion<b>Lens</b></span>
+      </a>
+      <nav class="mode-nav" aria-label="Views">
+        <div class="mode-nav__bar">
+          <button class="mode-tab active" type="button" data-view="live" data-mode="m3" aria-current="page">
+            <svg class="icon" aria-hidden="true"><use href="#i-live"/></svg><span>Live</span>
+          </button>
+          <button class="mode-tab" type="button" data-view="session" data-mode="m1">
+            <svg class="icon" aria-hidden="true"><use href="#i-session"/></svg><span>Sessions</span>
+          </button>
+          <button class="more-btn" type="button" id="more-btn" popovertarget="more-menu" aria-haspopup="menu">
+            <svg class="icon" aria-hidden="true" id="more-icon"><use href="#i-grid"/></svg>
+            <span id="more-label">More tools</span>
+            <svg class="icon icon--sm more-btn__caret" aria-hidden="true"><use href="#i-caret"/></svg>
+          </button>
+        </div>
+        <div class="more-menu" id="more-menu" popover role="menu" aria-label="More lenses">
+          <button class="mode-tab mode-tab--menu" type="button" role="menuitem" data-view="coach" data-mode="m4">
+            <svg class="icon" aria-hidden="true"><use href="#i-mic"/></svg>
+            <span><strong>Speech coach</strong><small>Timed practice with feedback on your expressions</small></span>
+          </button>
+          <button class="mode-tab mode-tab--menu" type="button" role="menuitem" data-view="alert" data-mode="m2">
+            <svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg>
+            <span><strong>Code Red</strong><small>Alert when anger or stress spikes in the room</small></span>
+          </button>
+          <button class="mode-tab mode-tab--menu" type="button" role="menuitem" data-view="mimic" data-mode="m5">
+            <svg class="icon" aria-hidden="true"><use href="#i-mimic"/></svg>
+            <span><strong>Mimic game</strong><small>Copy the target expression before time runs out</small></span>
+          </button>
+          <button class="mode-tab mode-tab--menu" type="button" role="menuitem" data-view="compare" data-mode="m7">
+            <svg class="icon" aria-hidden="true"><use href="#i-compare"/></svg>
+            <span><strong>Model compare</strong><small>Generic vs personalized model on one face</small></span>
+          </button>
+        </div>
+      </nav>
+      <div class="top-bar__right">
+        <div class="status-chip" id="conn-badge" role="status" aria-live="polite" title="Connecting…">
+          <span class="status-chip__dot" aria-hidden="true"></span>
+          <span class="conn-label">Connecting…</span>
+        </div>
+        <button class="icon-btn" type="button" id="settings-open" aria-haspopup="dialog" aria-controls="settings" title="Settings">
+          <svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>
+          <span class="sr-only">Settings</span>
+        </button>
       </div>
-      <button class="icon-btn" type="button" id="settings-open" aria-haspopup="dialog" aria-controls="settings" title="Settings">
-        <svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>
-        <span class="sr-only">Settings</span>
-      </button>
     </div>
   </header>
-
-  <!-- ═══════════════ NAVIGATION ═══════════════
-       Two core views on the main bar; secondary lenses live under "More".
-       data-view = view id (js/lenses/index.js), data-mode = its default lens. -->
-  <nav class="mode-nav" aria-label="Views">
-    <div class="mode-nav__bar">
-      <button class="mode-tab active" type="button" data-view="live" data-mode="m3" aria-current="page">
-        <svg class="icon" aria-hidden="true"><use href="#i-live"/></svg><span>Live analysis</span>
-      </button>
-      <button class="mode-tab" type="button" data-view="session" data-mode="m1">
-        <svg class="icon" aria-hidden="true"><use href="#i-session"/></svg><span>Session record</span>
-      </button>
-      <button class="more-btn" type="button" id="more-btn" popovertarget="more-menu" aria-haspopup="menu">
-        <svg class="icon" aria-hidden="true" id="more-icon"><use href="#i-grid"/></svg>
-        <span id="more-label">More</span>
-        <svg class="icon icon--sm more-btn__caret" aria-hidden="true"><use href="#i-caret"/></svg>
-      </button>
-    </div>
-    <div class="more-menu" id="more-menu" popover role="menu" aria-label="More lenses">
-      <button class="mode-tab mode-tab--menu" type="button" role="menuitem" data-view="coach" data-mode="m4">
-        <svg class="icon" aria-hidden="true"><use href="#i-mic"/></svg>
-        <span><strong>Speech coach</strong><small>Timed practice with feedback on your expressions</small></span>
-      </button>
-      <button class="mode-tab mode-tab--menu" type="button" role="menuitem" data-view="alert" data-mode="m2">
-        <svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg>
-        <span><strong>Code Red</strong><small>Alert when anger or stress spikes in the room</small></span>
-      </button>
-      <button class="mode-tab mode-tab--menu" type="button" role="menuitem" data-view="mimic" data-mode="m5">
-        <svg class="icon" aria-hidden="true"><use href="#i-mimic"/></svg>
-        <span><strong>Mimic game</strong><small>Copy the target expression before time runs out</small></span>
-      </button>
-      <button class="mode-tab mode-tab--menu" type="button" role="menuitem" data-view="compare" data-mode="m7">
-        <svg class="icon" aria-hidden="true"><use href="#i-compare"/></svg>
-        <span><strong>Model compare</strong><small>Generic vs personalized model on one face</small></span>
-      </button>
-    </div>
-  </nav>
 
   <!-- ═══════════════ SETTINGS DRAWER ═══════════════ -->
   <dialog class="drawer" id="settings" aria-labelledby="settings-title">
@@ -127,11 +127,8 @@
     </div>
     <div class="drawer__body">
       <section class="drawer__section">
-        <label class="field-label" for="model-select">Emotion model</label>
-        <select id="model-select" class="select" disabled>
-          <option value="">Loading…</option>
-        </select>
-        <p class="field-help" id="model-help">The generic model works for everyone; a personalized model is tuned to one person. Locked while a session is recording.</p>
+        <h3 class="field-label">Emotion model</h3>
+        <p class="field-help" id="model-help">Choose a model next to the page title. Personalized models are tuned to one person. Model selection is locked during recording.</p>
       </section>
       <section class="drawer__section">
         <h3 class="field-label">Neutral baseline</h3>
@@ -164,75 +161,92 @@
   <!-- ═══════════════ MAIN ═══════════════ -->
   <main class="dashboard" id="dashboard" data-layout="panel" data-show-bars="true" data-show-dominant="true">
 
-    <!-- ────── Sensor: camera ────── -->
-    <section class="camera-section" aria-label="Camera">
-      <div class="sensor">
-        <div class="camera-stage">
-          <div class="camera-wrapper" id="camera-wrapper">
-            <video id="webcam" autoplay playsinline muted></video>
-            <canvas id="overlay" aria-label="Detected faces. Click a face to follow that person; click empty space for the group view."></canvas>
-            <div class="hud" aria-hidden="true">
-              <span class="hud__corner hud__corner--tl"></span><span class="hud__corner hud__corner--tr"></span>
-              <span class="hud__corner hud__corner--bl"></span><span class="hud__corner hud__corner--br"></span>
-              <span class="hud__ruler hud__ruler--x"></span><span class="hud__ruler hud__ruler--y"></span>
-              <span class="hud__sweep"></span>
-            </div>
-            <div class="hud-tag hud-tag--rec" aria-hidden="true"><span class="rec-dot"></span>Live</div>
-            <div class="hud-tag hud-tag--res" id="cam-res">—</div>
-            <div class="cam-placeholder" id="cam-placeholder">
-              <svg class="cam-placeholder__mark" id="cam-spinner" aria-hidden="true"><use href="#i-mark"/></svg>
-              <p id="cam-message" role="status">Requesting camera access…</p>
-              <button class="btn btn--primary" type="button" id="cam-retry" hidden>Retry</button>
-            </div>
+    <div class="analysis-heading">
+      <h1 class="lens-title" id="lens-title">Live analysis</h1>
+      <div class="heading-actions">
+        <label class="model-field">
+          <svg class="icon" aria-hidden="true"><use href="#i-chip"/></svg>
+          <select id="model-select" aria-label="Emotion model" disabled><option value="">Loading models…</option></select>
+          <svg class="icon icon--sm" aria-hidden="true"><use href="#i-caret"/></svg>
+        </label>
+        <button id="baseline" class="btn btn--ghost" aria-haspopup="dialog" aria-controls="settings">
+          <svg class="icon" aria-hidden="true"><use href="#i-scan"/></svg>Calibrate
+        </button>
+      </div>
+    </div>
+
+    <p role="alert" id="model-error"></p>
+
+    <section class="sensor panel" id="sensor" aria-label="Camera">
+      <div class="camera-stage">
+        <div class="camera-wrapper" id="camera-wrapper">
+          <video id="webcam" autoplay playsinline muted></video>
+          <canvas id="overlay" aria-label="Select a face to follow it. Select empty space to return to the group."></canvas>
+        </div>
+        <div class="cam-placeholder" id="cam-placeholder">
+          <canvas id="mesh" aria-hidden="true"></canvas>
+          <div class="cam-prompt">
+            <p id="cam-message" role="status"></p>
+            <button class="btn" type="button" id="cam-retry">
+              <svg class="icon" aria-hidden="true"><use href="#i-video"/></svg>
+              <span>Start camera</span>
+            </button>
+            <span class="privacy"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>Frames are processed in memory only</span>
           </div>
         </div>
-        <div class="sensor__foot">
-          <span id="face-count">No faces detected</span>
-          <span class="sensor__hint">Click a face to follow one person</span>
-        </div>
+        <div class="hud-tag"><span></span><span id="cam-status">Camera off</span></div>
+        <button id="expand" class="icon-btn" aria-label="Expand camera" title="Expand camera" aria-pressed="false">
+          <svg class="icon" aria-hidden="true"><use href="#i-expand"/></svg>
+        </button>
+        <button id="cam-stop" class="btn btn--danger" hidden><svg class="icon" aria-hidden="true"><use href="#i-video"/></svg>Stop camera</button>
+      </div>
+      <div class="sensor__foot">
+        <span><svg class="icon" aria-hidden="true"><use href="#i-group"/></svg><span id="face-count">0 faces</span></span>
+        <span class="sensor__hint" id="analysis-meta"></span>
+        <span class="perf"><svg class="icon" aria-hidden="true"><use href="#i-live"/></svg><span id="live-fps">0 FPS</span></span>
+        <span><svg class="icon" aria-hidden="true"><use href="#i-latency"/></svg><span id="live-latency">— ms</span></span>
       </div>
     </section>
 
-    <!-- ────── Readouts ────── -->
-    <aside class="sidebar" aria-label="Analysis">
-      <div class="analysis-heading">
-        <div class="analysis-heading__text">
-          <span class="context-label" id="context-label">Group overview</span>
-          <h2 class="lens-title" id="lens-title">Live</h2>
-          <p class="analysis-meta" id="analysis-meta">Waiting for faces</p>
-        </div>
+    <aside class="sidebar panel" aria-labelledby="bars-title">
+      <div class="panel__head">
+        <h2 class="panel__title" id="bars-title"><svg class="icon" aria-hidden="true"><use href="#i-audience"/></svg>Emotion profile</h2>
+        <span class="context-label" id="context-label">Group view</span>
         <button class="btn btn--ghost clear-focus" id="clear-focus" type="button" hidden>Group view</button>
       </div>
-
-      <section class="panel dominant-card" aria-labelledby="dominant-label">
-        <h3 class="panel__title" id="dominant-label">Group mood</h3>
-        <div class="dominant-display">
-          <svg class="dominant-glyph" id="dominant-glyph" aria-hidden="true"><use href="#emo-unknown"/></svg>
-          <div class="dominant-info">
-            <span class="dominant-name" id="dominant-name">No faces</span>
-            <span class="valence-tag" id="dominant-badge" data-valence="none">Waiting</span>
-          </div>
-          <span class="dominant-pct" id="dominant-pct">0%</span>
+      <div class="dominant-display">
+        <svg class="dominant-glyph glyph" id="dominant-glyph" aria-hidden="true"><use href="#i-scan"/></svg>
+        <div class="dominant-info">
+          <span id="dominant-label">Dominant emotion</span>
+          <strong class="dominant-name" id="dominant-name">Waiting for face</strong>
+          <span class="valence-tag" id="dominant-badge" data-valence="none"></span>
         </div>
-      </section>
-
-      <section class="panel bars-card" aria-labelledby="bars-title">
-        <h3 class="panel__title" id="bars-title">Emotion channels</h3>
-        <div class="emotion-bars" id="emotion-bars"></div>
-      </section>
-
-      <!-- Lens panel (filled by js/lenses/*.js) -->
-      <section class="panel mode-panel" id="mode-panel" aria-labelledby="mode-panel-title">
-        <div class="panel__head">
-          <h3 class="panel__title" id="mode-panel-title">Room timeline</h3>
-          <div class="segmented" id="variant-switch" role="group" aria-label="Who to record" hidden></div>
-        </div>
-        <div class="mode-content" id="mode-content"></div>
-      </section>
+        <span class="dominant-pct" id="dominant-pct">—</span>
+      </div>
+      <div class="emotion-bars" id="emotion-bars"></div>
     </aside>
-  </main>
 
-  <!-- App logic -->
+    <section class="panel mode-panel" id="mode-panel" aria-labelledby="mode-panel-title">
+      <div class="panel__head">
+        <h2 class="panel__title"><svg class="icon" aria-hidden="true"><use id="mode-icon" href="#i-live"/></svg><span id="mode-panel-title">Emotion timeline</span></h2>
+        <div class="segmented" id="variant-switch" role="group" aria-label="Who to record" hidden></div>
+        <div id="timeline-tools" hidden>
+          <select id="time-range" aria-label="Timeline range">
+            <option value="30">Last 30s</option><option value="60" selected>Last 60s</option><option value="300">Last 5 min</option>
+          </select>
+          <button class="icon-btn" id="clear-timeline" type="button" title="Reset timeline and distribution" aria-label="Reset timeline and distribution"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button>
+        </div>
+      </div>
+      <div class="mode-content" id="mode-content"></div>
+    </section>
+    <section id="distribution" class="panel" aria-labelledby="distribution-title" hidden>
+      <h2 class="panel__title" id="distribution-title"><svg class="icon" aria-hidden="true"><use href="#i-pie"/></svg>Group distribution</h2>
+      <div class="distribution-content">
+        <div class="chart-box chart-box--pie"><canvas id="distribution-pie" role="img" aria-label="Cumulative expression probabilities"></canvas></div>
+        <dl><dt>Group mood</dt><dd id="room-mood">—</dd><dt>Valence</dt><dd id="room-valence">—</dd></dl>
+      </div>
+    </section>
+  </main>
   <script type="module" src="main.js"></script>
 </body>
 </html>

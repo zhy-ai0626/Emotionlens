@@ -48,7 +48,7 @@ export default {
         <div data-ref="controls"></div>
         <p class="lens-hint" data-ref="focusInfo"></p>
         <div class="pause-banner" data-ref="pause" hidden>
-          <strong>⏸ Session paused</strong>
+          <strong>Session paused</strong>
           <span data-ref="pauseSub"></span>
         </div>
         <div class="lens-stack">
@@ -105,7 +105,7 @@ export default {
           timer: running ? formatTimer(o.elapsed) : state === 'done' ? 'Done!' : '--:--',
           showStart: !running,
           startLabel: startingAt ? 'Starting…' : 'Start',
-          startDisabled: !!startingAt,
+          startDisabled: !ctx.ready || !!startingAt,
           showStop: running,
         });
 

@@ -25,17 +25,17 @@ Classes: neutral · happiness · surprise · sadness · anger · disgust · fear
 |---|---|---|---|
 | Main navigation | **Live analysis** | Face reticles, reading for one person or the group average, 7 emotion channels, room timeline with dominant-emotion switches | m3 |
 | Main navigation | **Session record** | Start / Stop a recording, then a verdict (positive / neutral / negative share, satisfaction). Switch between *One person* and *Everyone* | m1 / m6 |
-| More menu | Speech coach | Timed practice (10 s – 3 min), then metrics and tips (AI tips if an LLM key is configured, otherwise rule-based) | m4 |
-| More menu | Code Red | Alert when anger, disgust or fear spikes or stays high on any face | m2 |
-| More menu | Mimic game | Copy the target expression before the time runs out | m5 |
-| More menu | Model compare | Generic vs personalized model on the same face | m7 |
-| Settings (top right) | Model, neutral baseline, performance, sharing | Pick the model (locked while a session records), correct one person's resting face, see frames per second and round-trip time | — |
+| More tools menu | Speech coach | Timed practice (10 s – 3 min), then metrics and tips (AI tips if an LLM key is configured, otherwise rule-based) | m4 |
+| More tools menu | Code Red | Alert when anger, disgust or fear spikes or stays high on any face | m2 |
+| More tools menu | Mimic game | Copy the target expression before the time runs out | m5 |
+| More tools menu | Model compare | Generic vs personalized model on the same face | m7 |
+| Toolbar and settings | Model, neutral baseline, performance, sharing | Pick the model (locked while a session records), correct one person's resting face, see frames per second and round-trip time | — |
 
 Click a face to follow that person; click empty space to go back to the group. A link such as `http://localhost:8000/#session` opens a view directly.
 
 ## Quick start
 
-Requirements: a webcam; Python 3.10 or 3.11; Chrome, Edge or Safari. An NVIDIA GPU or Apple Silicon (MPS) is recommended — on CPU alone expect fewer than 5 results per second.
+Requirements: a webcam; Python 3.10 or 3.11; Chrome, Edge or Safari. An NVIDIA GPU or Apple Silicon (MPS) is recommended. CPU speed varies by device.
 
 ```bash
 conda create -n emotion-demo python=3.11 -y
@@ -51,7 +51,7 @@ pip install -r requirements.txt
 python main.py
 ```
 
-The browser opens <http://localhost:8000>. Allow camera access. Stop with Ctrl+C.
+The browser opens <http://localhost:8000>. Select **Start camera** and allow camera access. Stop with Ctrl+C.
 
 | Option | Effect |
 |---|---|
@@ -60,6 +60,7 @@ The browser opens <http://localhost:8000>. Allow camera access. Stop with Ctrl+C
 | `--share` | Also open a public `localtunnel` link (needs Node.js / `npx`). **The link has no login** — anyone who has it can use the app, so turn it on only while you need it |
 | `EMO_DEVICE=cpu` | Force the classifier device (default order: cuda → mps → cpu) |
 | `EMO_MODEL=user3` | Default model for new connections (default `best`) |
+| `EMO_CPU_THREADS=1` | PyTorch CPU threads for the server. macOS defaults to one unless OMP_NUM_THREADS is set |
 | `EMO_LOG_LEVEL=DEBUG` | More backend logging (stderr) |
 
 Speech coach AI tips: set `EMO_LLM_API_KEY`, and put `base_url` and `model` (an OpenAI-compatible chat endpoint) in `config.local.json` in the project root. This file is git-ignored.
@@ -68,7 +69,7 @@ Privacy: frames are analysed in memory and never written to disk.
 
 ## Models and accuracy
 
-| Model (Settings → Emotion model) | File |
+| Model selector | File |
 |---|---|
 | General v7 — default (EfficientNet-B0, distilled from v4 and v6) | `final_outputs/v7_kd/best.pt` |
 | Personalized user1 … user6 | `final_outputs/v7_kd/personalized_user*.pt` (fine-tuned from v7 for one person) |

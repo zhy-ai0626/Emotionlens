@@ -42,7 +42,7 @@ export class Camera {
     this.canvas = document.createElement('canvas');   // off-screen capture buffer
     this.ctx2d = null;
     this.onEnded = null;
-    this._loopStarted = false;
+    this.cancelLoop = null;
   }
 
   get ready() {
@@ -79,6 +79,8 @@ export class Camera {
   }
 
   stop() {
+    this.cancelLoop?.();
+    this.cancelLoop = null;
     this.stream?.getTracks().forEach((t) => t.stop());
     this.stream = null;
     this.video.srcObject = null;
@@ -99,16 +101,20 @@ export class Camera {
   /** Call `cb` once per presented video frame (camera rate), or every
       FALLBACK_INTERVAL ms where requestVideoFrameCallback is missing. */
   startLoop(cb) {
-    if (this._loopStarted) return;
-    this._loopStarted = true;
-    if ('requestVideoFrameCallback' in HTMLVideoElement.prototype) {
+    if (this.cancelLoop) return;
+    if (this.video.requestVideoFrameCallback) {
+      const stream = this.stream;
+      let id;
       const tick = () => {
+        if (stream !== this.stream) return;
+        id = this.video.requestVideoFrameCallback(tick);
         cb();
-        this.video.requestVideoFrameCallback(tick);
       };
-      this.video.requestVideoFrameCallback(tick);
+      id = this.video.requestVideoFrameCallback(tick);
+      this.cancelLoop = () => this.video.cancelVideoFrameCallback?.(id);
     } else {
-      setInterval(cb, FALLBACK_INTERVAL);
+      const timer = setInterval(cb, FALLBACK_INTERVAL);
+      this.cancelLoop = () => clearInterval(timer);
     }
   }
 }

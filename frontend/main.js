@@ -13,12 +13,13 @@
      js/sidebar.js      dominant reading + emotion channels
      js/models.js       model list + model picker (settings drawer)
      js/calibration.js  neutral-baseline controls (settings drawer)
-     js/charts.js       Chart.js wrappers (throttled, themed, offline-safe)
+     js/charts.js       local canvas charts, throttled and responsive
      js/lenses/*.js     one panel component per backend lens
      js/lenses/index.js views: what the navigation offers (core / More)
 
    Data flow: result message → state → render() once per animation frame.
    ═══════════════════════════════════════════════════ */
+import { drawMesh } from './js/mesh.js';
 import { JPEG_Q, MAX_INFLIGHT, WS_URL, LENS_DEFS, loadConfig, loadThemeColors } from './js/config.js';
 import { Transport } from './js/transport.js';
 import { DeltaDecoder } from './js/delta.js';
@@ -60,6 +61,7 @@ let overlay = null;
 let sidebar = null;
 let picker = null;
 let calibration = null;
+let errorTimer;
 let lensView = null;   // the mounted lens panel
 
 /* What lens panels may use (see the contract in js/lenses/shared.js). */
@@ -70,6 +72,7 @@ const ctx = {
     type: 'control', mode: state.mode, action, ...(duration ? { duration } : {}),
   }),
   focus,
+  get ready() { return camera.ready && state.connected; },
   get faces() { return state.faces; },
   store: (mode) => (lensStore[mode] ||= {}),
   requestRender: () => scheduleRender(),
@@ -100,13 +103,16 @@ function render() {
   });
   sidebar.render(state.faces, focus);
   const n = state.faces.length;
-  setText($('face-count'), n === 0 ? 'No faces detected' : n === 1 ? '1 face detected' : `${n} faces detected`);
+  setText($('face-count'), n === 1 ? '1 face' : `${n} faces`);
   try {
     lensView?.update(out);
   } catch (err) {
     warnLimited(`render:${state.mode}`, `Lens ${state.mode} failed to render:`, err);
   }
   const busy = !!lensView?.isBusy?.(out);
+  const locked = state.mode === 'm1' && busy;
+  $('clear-focus').disabled = locked;
+  if (busy) setText($('model-error'), '');
   picker.setLocked(busy);
   calibration.setLocked(busy);
   renderVariantSwitch(busy);
@@ -134,9 +140,10 @@ function selectView(view, mode) {
   // "More" shows which secondary view is open.
   const inMore = def.tier === 'more';
   $('more-btn').classList.toggle('active', inMore);
-  setText($('more-label'), inMore ? def.title : 'More');
+  setText($('more-label'), inMore ? def.title : 'More tools');
   $('more-icon').querySelector('use').setAttribute('href', `#${inMore ? def.icon : 'i-grid'}`);
   setText($('lens-title'), def.title);
+  $('mode-icon').setAttribute('href', '#' + def.icon);
   document.title = `${def.title} — EmotionLens`;
 
   selectMode(next);
@@ -277,6 +284,11 @@ function initSettings() {
     updatePerf();
     dialog.showModal();
   });
+  $('baseline').addEventListener('click', () => {
+    updatePerf();
+    dialog.showModal();
+    $('calib-start').focus();
+  });
   $('settings-close').addEventListener('click', () => dialog.close());
   dialog.addEventListener('click', (e) => { if (e.target === dialog) dialog.close(); });   // backdrop
 }
@@ -296,6 +308,8 @@ function onOpen() {
 
 function onClose() {
   state.connected = false;
+  state.output = {};
+  focus.forget();
   state.faces = [];              // don't leave frozen reticles over the live video
   setConnection(false, 'Reconnecting…');
   calibration.update();          // the baseline lived in that connection
@@ -304,15 +318,28 @@ function onClose() {
 
 function onMessage(msg) {
   switch (msg.type) {
-    case 'result': onResult(msg); break;
-    case 'neutral_calib': calibration.update(msg); break;
-    case 'model_changed':
-      if (picker.handleChanged(msg)) {
-        focus.clear();           // new model = new tracker = new track IDs
+    case 'result': if (camera.stream) onResult(msg); break;
+    case 'snapshot':
+      if (msg.mode === state.mode) {
+        state.output = deltas.expand(msg.mode, msg.mode_output);
         scheduleRender();
       }
       break;
-    case 'model_error': picker.handleError(msg); break;
+    case 'neutral_calib': calibration.update(msg); break;
+    case 'model_changed':
+      setText($('model-error'), '');
+      if (picker.handleChanged(msg)) {
+        state.faces = [];
+        focus.forget();          // new model = new tracker = new track IDs
+        scheduleRender();
+      }
+      break;
+    case 'model_error':
+      picker.handleError(msg);
+      setText($('model-error'), msg.error || 'Could not switch models.');
+      clearTimeout(errorTimer);
+      errorTimer = setTimeout(() => setText($('model-error'), ''), 4200);
+      break;
     default: break;              // 'dropped' acks are handled inside Transport
   }
 }
@@ -351,13 +378,18 @@ function tick() {
   // last frame's reticles and numbers as if they were live.
   if (state.faces.length && performance.now() - state.lastResultAt > STALE_RESULT_MS) {
     state.faces = [];
+    focus.clear();
     scheduleRender();
   }
-  if ($('settings').open) updatePerf();
+  updatePerf();
 }
 function updatePerf() {
-  setText($('fps-badge'), String(fps));
-  setText($('latency-badge'), transport.latencyMs != null ? `${Math.round(transport.latencyMs)} ms` : '—');
+  const frames = camera.ready && state.connected ? fps : 0;
+  const ms = frames && transport.latencyMs != null ? Math.round(transport.latencyMs) : '—';
+  setText($('live-fps'), frames + ' FPS');
+  setText($('live-latency'), ms + ' ms');
+  setText($('fps-badge'), String(frames));
+  setText($('latency-badge'), frames ? ms + ' ms' : '—');
 }
 
 function updateShareHint() {
@@ -370,35 +402,84 @@ function updateShareHint() {
 }
 
 /* ═══════════════ Camera ═══════════════ */
-function showCameraMessage(text, { retry = false, busy = false } = {}) {
-  $('cam-placeholder').classList.remove('hidden');
-  setText($('cam-message'), text);
-  $('cam-spinner').classList.toggle('is-spinning', busy);
-  setHidden($('cam-retry'), !retry);
+function showCameraMessage(message = '', busy = false) {
+  $('cam-placeholder').hidden = false;
+  $('cam-placeholder').classList.toggle('has-message', !!message);
+  $('sensor').classList.remove('is-live');
+  setText($('cam-status'), busy ? 'Connecting' : 'Camera off');
+  setText($('cam-message'), message);
+  setText($('cam-retry').querySelector('span'), message ? 'Retry' : 'Start camera');
+  setHidden($('cam-stop'), true);
+  setHidden($('cam-retry'), busy);
 }
 
 function applyVideoSize() {
+  if (!camera.stream) return;
   const { width, height } = camera.size();
-  setText($('cam-res'), `${width}×${height}`);
   setText($('cam-res-detail'), `${width}×${height}`);
-  // Exact camera aspect: the video fills the box (no bars) and the overlay
-  // stays aligned. Also used by the CSS height clamp.
   $('camera-wrapper').style.setProperty('--cam-ar', String(width / height));
 }
 
 async function startCamera() {
-  showCameraMessage('Requesting camera access…', { busy: true });
+  showCameraMessage('Allow camera access in your browser to begin.', true);
   try {
     await camera.start();
     applyVideoSize();
-    $('cam-placeholder').classList.add('hidden');
-    $('camera-wrapper').classList.add('is-live');   // one calibration sweep
+    $('cam-placeholder').hidden = true;
+    $('sensor').classList.add('is-live');
+    setText($('cam-status'), 'Live');
+    $('cam-stop').hidden = false;
     camera.startLoop(sendFrame);
+    scheduleRender();
   } catch (err) {
-    console.error('Camera error:', err);
-    $('camera-wrapper').classList.remove('is-live');
-    showCameraMessage(describeCameraError(err), { retry: true });
+    camera.stop();
+    showCameraMessage(describeCameraError(err));
   }
+}
+
+function stopCamera(message = '') {
+  camera.stop();
+  transport.cancelEncode();
+  send({ type: 'camera_off' });
+  focus.forget();
+  state.faces = [];
+  state.output = {};
+  setText($('cam-res-detail'), '—');
+  showCameraMessage(message);
+  updatePerf();
+  scheduleRender();
+}
+
+function setupStage() {
+  const sensor = $('sensor');
+  const button = $('expand');
+  function expand(on) {
+    sensor.classList.toggle('expanded', on);
+    button.setAttribute('aria-pressed', String(on));
+    button.title = on ? 'Exit expanded view' : 'Expand camera';
+    button.setAttribute('aria-label', button.title);
+    button.querySelector('use').setAttribute('href', on ? '#i-close' : '#i-expand');
+    for (const other of document.querySelectorAll('header, .dashboard > :not(.sensor)')) other.inert = on;
+    button.focus({ preventScroll: true });
+  }
+  button.addEventListener('click', () => expand(!sensor.classList.contains('expanded')));
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && sensor.classList.contains('expanded')) expand(false);
+  });
+  const mesh = $('mesh');
+  let drawId;
+  new ResizeObserver(() => {
+    cancelAnimationFrame(drawId);
+    drawId = requestAnimationFrame(() => drawMesh(mesh));
+  }).observe(mesh);
+  $('cam-retry').addEventListener('click', startCamera);
+  $('cam-stop').addEventListener('click', () => {
+    stopCamera();
+    $('cam-retry').focus({ preventScroll: true });
+  });
+  $('webcam').addEventListener('resize', applyVideoSize);
+  camera.onEnded = () => stopCamera(describeCameraError({ name: 'CameraEndedError' }));
+  window.addEventListener('pagehide', () => { if (camera.stream) stopCamera(); });
 }
 
 function sendFrame() {
@@ -409,6 +490,7 @@ function sendFrame() {
 
 /* ═══════════════ Overlay clicks ═══════════════ */
 function onOverlayClick(e) {
+  if (state.mode === 'm1' && lensView.isBusy(state.output)) return;
   const face = overlay.hitTest(e.clientX, e.clientY, state.faces, state.frameW, state.frameH);
   if (face) focus.select(face);
   else if (focus.active) focus.clear();     // empty space → back to the group
@@ -430,21 +512,13 @@ async function init() {
   initSettings();
   $('overlay').addEventListener('click', onOverlayClick);
   $('clear-focus').addEventListener('click', () => { focus.clear(); scheduleRender(); });
-  $('cam-retry').addEventListener('click', startCamera);
-  $('webcam').addEventListener('resize', applyVideoSize);   // e.g. phone rotation
-  camera.onEnded = () => {
-    $('camera-wrapper').classList.remove('is-live');
-    calibration.cameraEnded();
-    showCameraMessage(describeCameraError({ name: 'CameraEndedError' }), { retry: true });
-  };
+  setupStage();
   updateShareHint();
 
   selectView(...routeFromHash());
-  // The UI is usable now; the camera has its own placeholder, so a pending
-  // permission prompt no longer hides the whole page behind the loader.
+  // Camera access starts only on a user gesture.
   $('loading-overlay').classList.add('hidden');
 
-  startCamera();
   transport.connect();
   setInterval(tick, 1000);
 }
