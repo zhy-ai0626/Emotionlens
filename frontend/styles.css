@@ -258,7 +258,8 @@ select option { background: var(--panel); }
 }
 .camera-wrapper {
   position: absolute; inset: 0; margin: auto;
-  width: min(100%, 100cqh * var(--cam-ar,1.33333));
+  /* Not 100cqh: Chrome resolves it to 0 where the panel's height is automatic. */
+  width: max-content; max-width: 100%; aspect-ratio: var(--cam-ar,1.33333);
   height: min(100%, 100cqw / var(--cam-ar,1.33333));
   overflow: hidden;
 }
