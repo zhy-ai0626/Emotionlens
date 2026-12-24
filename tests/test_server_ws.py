@@ -208,3 +208,94 @@ def test_switching_model_stops_the_collection():
         ws.send_text(json.dumps({"type": "set_model", "key": "user2"}))
         assert ws.receive_json()["status"] == "idle"
         assert ws.receive_json()["type"] == "model_changed"
+
+
+@pytest.mark.parametrize("mode", ["m1", "m6"])
+def test_camera_off_finishes_manual_session_and_allows_reset_without_frames(mode):
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"type": "set_mode", "mode": mode})
+        ws.send_json({"type": "control", "action": "start"})
+        ws.send_bytes(_frame_msg(_jpeg()))
+        assert ws.receive_json()["mode_output"]["state"] == "running"
+        ws.send_json({"type": "camera_off"})
+        snapshot = ws.receive_json()
+        assert snapshot["type"] == "snapshot" and snapshot["mode"] == mode
+        assert snapshot["mode_output"]["state"] == "done"
+        ws.send_json({"type": "control", "action": "reset"})
+        assert ws.receive_json()["mode_output"]["state"] == "idle"
+
+
+def test_camera_off_preserves_timeline_and_clears_face_and_calibration(monkeypatch):
+    seen = []
+
+    def detect(img, tracker, *args, **kwargs):
+        seen.append(tracker)
+        return [{"track_id": 1, "probs": {"happiness": 1.0}, "dominant": "happiness"}]
+
+    monkeypatch.setattr(engine, "process_frame", detect)
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"type": "set_mode", "mode": "m3"})
+        ws.send_bytes(_frame_msg(_jpeg()))
+        assert ws.receive_json()["mode_output"]["timeline"]["len"] == 1
+        assert _calib(ws, "start")["status"] == "collecting"
+        ws.send_json({"type": "camera_off"})
+        assert ws.receive_json()["status"] == "idle"
+        snapshot = ws.receive_json()
+        assert snapshot["type"] == "snapshot"
+        out = snapshot["mode_output"]
+        assert out["timeline"]["len"] == 1
+        assert not any(out["probs"].values()) and out["distribution"]["happiness"] == 1
+        ws.send_bytes(_frame_msg(_jpeg()))
+        assert ws.receive_json()["type"] == "result"
+        assert seen[0] is not seen[1]
+
+
+def test_inference_failure_releases_frame_slot(monkeypatch):
+    def fail(*args, **kwargs):
+        raise RuntimeError("test inference error")
+
+    with client.websocket_connect("/ws") as ws:
+        with monkeypatch.context() as m:
+            m.setattr(engine, "process_frame", fail)
+            ws.send_bytes(struct.pack("<d", 42.) + _jpeg())
+            # A second ack prevents a hang if the error path silently drops 42.
+            ws.send_bytes(struct.pack("<d", 43.) + b"broken")
+            replies = [ws.receive_json(), ws.receive_json()]
+            assert sorted(r["ts"] for r in replies if r["type"] == "dropped") == [42., 43.]
+        ws.send_bytes(_frame_msg(_jpeg()))
+        assert ws.receive_json()["type"] == "result"
+
+
+def test_inflight_result_cannot_cross_model_switch(monkeypatch):
+    from threading import Event
+    started, release = Event(), Event()
+
+    def slow(*args, **kwargs):
+        started.set()
+        assert release.wait(5)
+        return []
+
+    monkeypatch.setattr(engine, "process_frame", slow)
+    with client.websocket_connect("/ws") as ws:
+        ws.send_bytes(struct.pack("<d", 42.) + _jpeg())
+        assert started.wait(5)
+        try:
+            ws.send_json({"type": "set_model", "key": "user1"})
+            assert ws.receive_json()["type"] == "model_changed"
+        finally:
+            release.set()
+        assert ws.receive_json() == {"type": "dropped", "ts": 42.}
+        ws.send_bytes(_frame_msg(_jpeg()))
+        assert ws.receive_json()["model_key"] == "user1"
+
+
+def test_model_locked_even_when_recording_view_is_hidden():
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"type": "control", "mode": "m6", "action": "start"})
+        ws.send_json({"type": "set_mode", "mode": "m3"})
+        ws.send_json({"type": "set_model", "key": "user1"})
+        assert ws.receive_json()["type"] == "model_error"
+        ws.send_json({"type": "camera_off"})
+        assert ws.receive_json()["type"] == "snapshot"
+        ws.send_json({"type": "set_model", "key": "user1"})
+        assert ws.receive_json()["type"] == "model_changed"

@@ -10,6 +10,7 @@ Client → server messages
   {"type":"set_model", key}            switch this connection's model
   {"type":"set_focus", track_id}       focus one face (null = none)
   {"type":"set_compare_personalized", key}     m7 column
+  {"type":"camera_off"}                stop tracking and finish manual recordings
   {"type":"resync"}                    client lost a timeline delta
   {"type":"calibrate_neutral", action}  start (the focused person, else the
                          largest face) / cancel (keep the old baseline) / clear
@@ -17,6 +18,7 @@ Client → server messages
 Server → client messages
   {"type":"result", ts, server_ts, faces, mode, mode_output, frame_width,
    frame_height, model_key}           one per processed frame
+  {"type":"snapshot", mode, mode_output} final state while the camera is off
   {"type":"dropped", ts}              a frame that was skipped (newer one queued)
   {"type":"model_changed", key, label} / {"type":"model_error", key, error}
   {"type":"neutral_calib", status, progress, samples, error}
@@ -27,18 +29,20 @@ import base64
 import json
 import os
 import struct
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 
 import cv2
 import numpy as np
+import torch
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend.config import EMO_CLASSES, LENS_DEFS, MODEL_REGISTRY, UNCERTAIN_CONF_THRESH
 from backend.delta import DeltaState
-from backend.engine_fer import EngineFER, FaceTracker, NeutralCalibrator
+from backend.engine_fer import EngineFER, FaceTracker, NeutralCalibrator, pick_device
 from backend.lenses.l1_cafeteria import CafeteriaMoodLens
 from backend.lenses.l2_code_red import CodeRedLens
 from backend.lenses.l3_audience import AudienceReactionsLens
@@ -65,6 +69,15 @@ async def _revalidate_frontend(request, call_next):
     return response
 
 # ── Global engine (shared, read-only resources) ────────────────
+# Small depthwise convolutions on the Mac CPU spend more time synchronizing
+# OpenMP workers than computing. Respect explicit settings and keep evaluation
+# scripts, GPU backends and other platforms on their own defaults.
+if pick_device() == "cpu":
+    threads = os.getenv("EMO_CPU_THREADS")
+    if threads:
+        torch.set_num_threads(max(1, int(threads)))
+    elif sys.platform == "darwin" and not os.getenv("OMP_NUM_THREADS"):
+        torch.set_num_threads(1)
 engine = EngineFER()
 
 # All model / detector calls run on ONE worker thread:
@@ -159,7 +172,9 @@ async def websocket_endpoint(websocket: WebSocket):
     # Per-connection state: own lenses, track IDs, model, focus and deltas,
     # so two open tabs never interfere.
     lenses = {mode_id: cls() for mode_id, cls in LENS_CLASSES.items()}
+    camera_off = False
     current_mode = "m0"
+    revision = 0  # discard pre-switch frames, including A → B → A
     focus_track_id = None
     tracker = FaceTracker()
     calibrator = NeutralCalibrator()
@@ -175,10 +190,22 @@ async def websocket_endpoint(websocket: WebSocket):
             calib_sent = state
             await websocket.send_json({"type": "neutral_calib", **state})
 
+    async def send_snapshot():
+        # No more frames will arrive to deliver the final report or acknowledge
+        # a reset. Do not feed the last face through the lens again.
+        deltas.clear()  # a last in-flight result may have been ignored after stop
+        mode_out = {}
+        if current_mode in ("m1", "m3", "m4", "m6"):
+            mode_out = lenses[current_mode].get_output(time.time())
+        await websocket.send_json({"type": "snapshot", "mode": current_mode,
+                                   "mode_output": deltas.encode(current_mode, mode_out)})
+
     async def enqueue_frame(jpeg: bytes, client_ts):
         """Keep only the newest frame. Every frame the client sent gets
         exactly one reply — a result, or a "dropped" ack — so the client's
         in-flight counter never leaks."""
+        nonlocal camera_off
+        camera_off = False
         ts = time.time()   # server clock: the single time base for lenses
         if frame_queue.full():
             try:
@@ -186,9 +213,17 @@ async def websocket_endpoint(websocket: WebSocket):
                 await websocket.send_json({"type": "dropped", "ts": old[1]})
             except asyncio.QueueEmpty:
                 pass
-        frame_queue.put_nowait((ts, client_ts, jpeg, current_mode))
+        frame_queue.put_nowait((ts, client_ts, jpeg, current_mode, revision))
 
-    async def run_lens(mode, ts, img, faces):
+    async def finish_and_notify(lens):
+        await _finalize(lens)
+        if camera_off and current_mode == lens.id:
+            try:
+                await send_snapshot()
+            except (WebSocketDisconnect, RuntimeError, OSError):
+                pass  # the user may have closed the tab while waiting for advice
+
+    async def run_lens(mode, ts, img, faces, frame_revision):
         """Feed the active lens and return its mode_output."""
         nonlocal focus_track_id
         lens = lenses.get(mode)
@@ -200,6 +235,8 @@ async def websocket_endpoint(websocket: WebSocket):
             if face is not None:
                 results = await _run_inference(
                     engine.compare_face, img, face["bbox"], lens.compare_keys())
+                if revision != frame_revision:
+                    return {}
                 lens.set_results(ts, focus_track_id, results)
             if lens.focus_expired:
                 focus_track_id = None
@@ -215,37 +252,45 @@ async def websocket_endpoint(websocket: WebSocket):
             lens.add_frame(ts, faces)
         out = lens.get_output(ts)
         if lens.claim_finalize():              # e.g. m4 timer ran out → LLM call
-            asyncio.create_task(_finalize(lens))
+            asyncio.create_task(finish_and_notify(lens))
         return out
+
+    async def process_one(ts, client_ts, jpeg, mode, frame_revision):
+        if frame_revision != revision:
+            return None
+        active_key = model_key
+        img, faces = await _run_inference(
+            _decode_and_detect, jpeg, tracker, active_key, calibrator, ts)
+        await send_calib()
+        if img is None or frame_revision != revision:
+            return None
+        mode_out = await run_lens(mode, ts, img, faces, frame_revision)
+        if frame_revision != revision:
+            return None
+        h, w = img.shape[:2]
+        return {
+            "type": "result", "ts": client_ts, "server_ts": ts,
+            "faces": faces, "mode": mode, "model_key": active_key,
+            "mode_output": deltas.encode(mode, mode_out),
+            "frame_width": w, "frame_height": h,
+        }
 
     async def frame_processor():
         while True:
-            ts, client_ts, jpeg, mode = await frame_queue.get()
+            frame = await frame_queue.get()
+            reply = None
             try:
-                active_key = model_key
-                img, faces = await _run_inference(
-                    _decode_and_detect, jpeg, tracker, active_key, calibrator, ts)
-                await send_calib()
-                if img is None:   # undecodable frame: ack it so the client moves on
-                    await websocket.send_json({"type": "dropped", "ts": client_ts})
-                    continue
-                mode_out = await run_lens(mode, ts, img, faces)
-                h, w = img.shape[:2]
-                await websocket.send_json({
-                    "type": "result",
-                    "ts": client_ts,          # echoed for client-side latency
-                    "server_ts": ts,
-                    "faces": faces,
-                    "mode": mode,
-                    "mode_output": deltas.encode(mode, mode_out),
-                    "frame_width": w,
-                    "frame_height": h,
-                    "model_key": active_key,
-                })
+                reply = await process_one(*frame)
             except WebSocketDisconnect:
                 return
             except Exception:
-                log.exception("frame processing failed (mode %s)", mode)
+                log.exception("frame processing failed (mode %s)", frame[3])
+                deltas.clear()
+            # A failed decode/inference must also release the client's slot.
+            try:
+                await websocket.send_json(reply or {"type": "dropped", "ts": frame[1]})
+            except (WebSocketDisconnect, RuntimeError, OSError):
+                return
 
     processor_task = asyncio.create_task(frame_processor())
 
@@ -276,13 +321,36 @@ async def websocket_endpoint(websocket: WebSocket):
                             and calibrator.collecting):
                         await _run_inference(calibrator.cancel, "interrupted")
                         await send_calib()
+                    revision += 1
                     lens.handle_control(data.get("action", ""), data.get("duration"))
+
+                    if camera_off:
+                        await send_snapshot()
+
+            elif kind == "camera_off":
+                revision += 1
+                camera_off = True
+                tracker = FaceTracker(start_id=tracker.next_id)
+                focus_track_id = None
+                calibrator = NeutralCalibrator()
+                for mode, lens in lenses.items():
+                    if lens.state == "running":
+                        lens.handle_control("stop" if mode in ("m1", "m6") else "reset")
+                lenses["m3"].add_frame(time.time(), [])
+                lenses["m2"] = CodeRedLens()
+                lenses["m7"].due(time.time(), [], None)
+                await send_calib()
+                await send_snapshot()
 
             elif kind == "set_model":               # this connection only
                 key = data.get("key", "")
                 try:
                     label = engine.check_model_key(key)
                     if key != model_key:
+                        if any(lenses[m].state == "running" for m in _RECORDING_LENSES):
+                            raise ValueError("Stop the current session before switching models.")
+                        revision += 1
+                        focus_track_id = None
                         model_key = key
                         # Fresh tracker so EMA buffers don't mix models. A new
                         # object (not reset()) because a frame may still be
@@ -298,13 +366,20 @@ async def websocket_endpoint(websocket: WebSocket):
                         {"type": "model_error", "key": key, "error": str(e)})
 
             elif kind == "set_mode":
-                current_mode = data.get("mode", current_mode)
+                mode = data.get("mode")
+                if not isinstance(mode, str) or mode not in LENS_DEFS:
+                    continue
+                revision += 1
+                current_mode = mode
                 deltas.clear()                      # next timeline send is full
+                if camera_off:
+                    await send_snapshot()
 
             elif kind == "resync":
                 deltas.clear()
 
             elif kind == "set_focus":
+                revision += 1
                 tid = data.get("track_id")
                 try:
                     focus_track_id = int(tid) if tid is not None else None
@@ -314,6 +389,7 @@ async def websocket_endpoint(websocket: WebSocket):
             elif kind == "set_compare_personalized":
                 key = data.get("key", "user1")
                 if key in MODEL_REGISTRY:
+                    revision += 1
                     lenses["m7"].set_personalized(key)
 
             elif kind == "calibrate_neutral":

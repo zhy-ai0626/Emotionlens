@@ -92,6 +92,7 @@ class AudienceReactionsLens(BaseLens):
             # Keep at most 5 minutes of data
             if len(self._timeline) > 600:
                 self._timeline = self._timeline[-600:]
+                self._markers = [m for m in self._markers if m["t"] >= self._timeline[0]["t"]]
 
         # ── Debounced dominant-switch markers ──
         if dominant != self._last_dominant:

@@ -215,3 +215,11 @@ def test_model_compare_personalized_key(key):
     lens = ModelCompareLens()
     lens.set_personalized(key)
     assert lens.compare_keys() == ["best", key]
+
+
+def test_compare_switches_people_without_showing_the_previous_result():
+    lens = ModelCompareLens()
+    faces = [make_face(1), make_face(2)]
+    assert lens.due(T0, faces, 1) is faces[0]
+    lens.set_results(T0, 1, {"best": {"dominant": "neutral"}})
+    assert lens.due(T0 + 0.1, faces, 2) is faces[1]

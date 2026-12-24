@@ -51,7 +51,7 @@ class ModelCompareLens(BaseLens):
 
         if focus is not None:
             self._focus_seen = ts
-            if ts - self._emit_ts >= REFRESH_S:
+            if self._out.get("focus_track_id") != focus_track_id or ts - self._emit_ts >= REFRESH_S:
                 return focus
             return None                       # keep showing the last result
 
