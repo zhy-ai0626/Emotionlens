@@ -1,5 +1,5 @@
 #!/bin/bash
-# Full v4/v5 training & optional 6-fold LOSO pipeline for Google Colab.
+# Full v4/v5 training & optional leave-one-subject-out (LOSO) pipeline for Google Colab.
 # Run from the unpacked bundle root (/content):
 #     bash /content/colab_run.sh
 #
@@ -7,8 +7,11 @@
 # are skipped and an interrupted one resumes, so just run it again):
 #     LOSO_ONLY=1 RUN_TAG=loso_v4 USE_AFFECTNET=0 EPOCHS=18 PATIENCE=6 GRAD_CLIP=0 \
 #         bash /content/colab_run.sh
-# To split the work over two sessions give BOTH a list, without overlap:
-# LOSO_SUBJECTS="user1 user2 user3" and LOSO_SUBJECTS="user4 user6 user5".
+# With new people or labels use a new RUN_TAG; loso_v4 is the run with six people.
+# The people come from prelabels.csv and the validation person of each fold from
+# the fixed rule in loso_folds.py. To split the work over two sessions give BOTH
+# a list, without overlap:
+# LOSO_SUBJECTS="user1 user2 user3" and LOSO_SUBJECTS="user4 user5 user6".
 set -euo pipefail
 
 export TQDM_DISABLE=1 PYTHONUNBUFFERED=1
@@ -17,13 +20,18 @@ export PYTHONPATH="$ROOT:${PYTHONPATH:-}"
 
 RUN_TAG=${RUN_TAG:-v5_b0}
 BACKBONE=${BACKBONE:-timm:tf_efficientnet_b0.ns_jft_in1k}
-INIT_EMOTIEFF=${INIT_EMOTIEFF-enet_b0_8_best_vgaf}
+# These weights only fit this B0; other backbones start from ImageNet unless
+# INIT_EMOTIEFF names a checkpoint of the same architecture.
+if [ "$BACKBONE" = "timm:tf_efficientnet_b0.ns_jft_in1k" ]; then
+    INIT_EMOTIEFF=${INIT_EMOTIEFF-enet_b0_8_best_vgaf}
+else
+    INIT_EMOTIEFF=${INIT_EMOTIEFF-}
+fi
 IMG_SIZE=${IMG_SIZE:-224}
 DETECTOR=${DETECTOR:-yunet}
 USE_AFFECTNET=${USE_AFFECTNET:-1}
 LOSO_ONLY=${LOSO_ONLY:-0}          # 1 = skip the generic and personalized models
 RUN_LOSO=${RUN_LOSO:-$LOSO_ONLY}
-LOSO_SUBJECTS=${LOSO_SUBJECTS:-user1 user2 user3 user4 user6 user5}
 BATCH_SIZE=${BATCH_SIZE:-64}
 EPOCHS=${EPOCHS:-15}
 LR=${LR:-1e-4}
@@ -55,6 +63,12 @@ if [ "$RUN_LOSO" = "1" ] && [ -n "$TEACHER_CKPTS" ]; then
 fi
 mkdir -p "$RESULTS/logs"
 cd "$ROOT"
+PEOPLE=$(python loso_folds.py people)
+LOSO_SUBJECTS=${LOSO_SUBJECTS:-$PEOPLE}
+if [ "$RUN_LOSO" = "1" ]; then
+    # Locks who validates whom before anything is trained.
+    python loso_folds.py plan "$RESULTS/loso"
+fi
 
 FACE_DIR="raw_face_align"
 if [ "$DETECTOR" = "mtcnn" ]; then
@@ -139,7 +153,7 @@ if [ "$LOSO_ONLY" != "1" ]; then
     cp "$CKPT/best.pt" "$CKPT/history.json" "$RESULTS/"
 
     step "fine-tune per user"
-    for u in user1 user2 user3 user4 user5 user6; do
+    for u in $PEOPLE; do
         if [ -f "$RESULTS/personalized_${u}_report.json" ]; then echo "$u done — skipping"; continue; fi
         (cd training && python finetune.py --target "$u" --epochs 5 --lr 1e-4 \
             --l2sp 0.01 --face-dir "$FACE_DIR" \
@@ -149,17 +163,6 @@ if [ "$LOSO_ONLY" != "1" ]; then
         cp "training/checkpoints/ft_$u/personalized_report.json" "$RESULTS/personalized_${u}_report.json"
     done
 fi
-
-# Fixed before any result was seen: the validation person (model selection and
-# temperature) is two places after the tested one. The user5 fold then has the
-# same split as v4 (val=user1, test=user5) and shows whether v4 reproduces.
-loso_val_subject() {
-    case "$1" in
-        user1) echo user3 ;; user2) echo user4 ;; user3) echo user5 ;;
-        user4) echo user6 ;; user5) echo user1 ;; user6) echo user2 ;;
-        *) echo "unknown subject $1" >&2; return 1 ;;
-    esac
-}
 
 # A fold counts as done only if its model loads, is calibrated and belongs to
 # its history.json; Drive uploads the files one by one.
@@ -181,7 +184,7 @@ PY
 if [ "$RUN_LOSO" = "1" ]; then
     step "LOSO cross-validation: $LOSO_SUBJECTS"
     for TEST_U in $LOSO_SUBJECTS; do
-        VAL_U=$(loso_val_subject "$TEST_U")
+        VAL_U=$(python loso_folds.py val "$TEST_U")
         FOLD_DIR="$RESULTS/loso/fold_${TEST_U}"
         if fold_done "$FOLD_DIR"; then
             echo "LOSO fold $TEST_U done — skipping"

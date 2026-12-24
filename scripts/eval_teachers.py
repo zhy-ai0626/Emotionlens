@@ -42,7 +42,7 @@ from backend.engine_fer import (  # noqa: E402
     preprocess_face,
 )
 from finetune import burst_ids  # noqa: E402
-from scripts.eval_loso import macro_f1, to_3class, webcam_frame  # noqa: E402
+from scripts.eval_loso import largest_face, macro_f1, to_3class, webcam_frame  # noqa: E402
 from shared.face_align import YuNetDetector, align_face_5pt, square_crop_face  # noqa: E402
 
 RAF_INDEX = {
@@ -196,7 +196,7 @@ def _align_self_crops(df: pd.DataFrame) -> tuple[list[Image.Image], list[Image.I
         frame = webcam_frame(ROOT / "training" / str(r["filepath"]).replace("\\", "/"))
         dets = yunet.detect(frame)
         if dets:
-            d = dets[0]
+            d = largest_face(dets)
             c224 = align_face_5pt(frame, d["landmarks"], d["bbox"], size=224)
             c260 = align_face_5pt(frame, d["landmarks"], d["bbox"], size=260)
         else:

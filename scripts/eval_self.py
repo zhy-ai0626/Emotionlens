@@ -1,6 +1,6 @@
 """Evaluate checkpoints on the self-captured photos the way the app sees them.
 
-Each photo is placed in a 640x480 frame (like a webcam frame), MTCNN finds
+Each photo is shown as a webcam frame (eval_loso.webcam_frame), MTCNN finds
 the face, and the crop rule + calibration stored in the checkpoint are used
 (backend.engine_fer.load_checkpoint / crop_rect / predict_batch) — the same
 code path as the running app.
@@ -28,16 +28,7 @@ sys.path.insert(0, str(ROOT))
 
 from backend.config import EMO_CLASSES  # noqa: E402
 from backend.engine_fer import crop_rect, load_checkpoint, pick_device, predict_batch, preprocess_face  # noqa: E402
-
-
-def webcam_frame(path: Path) -> np.ndarray:
-    img = cv2.imread(str(path))
-    frame = np.full((480, 640, 3), 200, np.uint8)
-    h, w = img.shape[:2]
-    s = min(320 / h, 320 / w)
-    f = cv2.resize(img, (int(w * s), int(h * s)))
-    frame[80:80 + f.shape[0], 160:160 + f.shape[1]] = f
-    return frame
+from eval_loso import webcam_frame  # noqa: E402
 
 
 def macro_f1(y, p) -> float:

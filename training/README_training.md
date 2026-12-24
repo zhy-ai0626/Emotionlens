@@ -43,7 +43,8 @@ Both cache to `~/.cache/torch/hub/` and only download once.
 
 ## Where to get data
 
-- Self-captured: bundled in `raw/`; reviewed labels in `prelabels.csv`.
+- Self-captured: photos in `raw/` (real people, never in git); reviewed labels in
+  `prelabels.csv`. New people: see `README_capture.md` and "Adding people" below.
 - FER+: https://github.com/microsoft/FERPlus
 - RAF-DB: https://www.kaggle.com/datasets/shuvoalok/raf-db-dataset
 
@@ -79,15 +80,45 @@ python training.py eval --self-only \
     --ckpt training/checkpoints/best.pt
 ```
 
+## Adding people
+
+After `label_captures.py import` (see `README_capture.md`) nothing has to be
+edited; everything below reads the people from `prelabels.csv`:
+
+1. **Splits.** A person missing from `self_subject_split.json` counts as `train`
+   (a warning is printed). LOSO tests every person once whatever that file says.
+2. **LOSO.** `loso_folds.py` fixes who validates whom: people sorted by number, the
+   validation person two places after the tested one, wrapping around. The rule was
+   fixed on 2026-12-25, before anybody after user6 was recorded; do not change it
+   after seeing results. More people change some folds (with user7, user5 is
+   validated by user7 instead of user1), so rerun **all** folds under a new
+   `RUN_TAG`. `loso/plan.json` locks the folds and a hash of the photo list;
+   `colab_run.sh` stops if a results folder belongs to other data.
+3. **Personalization.** `colab_run.sh` fine-tunes everybody. The held-out photos are
+   whole capture bursts and are recorded in the checkpoint (`ft_eval_files`).
+4. **App.** Put `personalized_userN.pt` in `final_outputs/v7_kd/`; it appears in the
+   model list by itself.
+
+**Bursts.** `finetune.burst_ids()` uses the recorded `burst_id`. The first 1203
+photos have none; there a burst ends with another instructed emotion or a pause of
+more than 2 s. Until 2026-12-25 bursts were guessed from file numbers and the
+*reviewed* label, which left 28 of 288 evaluation photos within 1 s of a training
+photo (13 in the same second). With the new rule it is 6 of 252 (0 in the same
+second); those 6 show another instructed emotion. So the personalization scores
+and the burst intervals already in `final_outputs/` follow the old rule and are
+slightly optimistic; they were not recomputed. `eval_loso.py` now prints other
+burst counts and intervals for them, the scores themselves do not change.
+
 ## Colab notebooks
 
 The notebooks under `training/training/` reproduce the full pipeline on
 Colab T4 with HuggingFace dataset mirrors (no Kaggle token needed).
 They do download FER+ / RAF-DB themselves.
 
-- `training/training/colab_train.ipynb` — generic-model training (50-70 min).
-- `training/training/colab_loso.ipynb` — 6-fold leave-one-subject-out with the v4 recipe
-  (about 4 h on an L4, 9 h on a T4; resumes after a disconnect). First run
+- `training/training/colab_train.ipynb` — generic model plus one personalized model
+  per person, with `colab_run.sh` (EfficientNet-B0, EmotiEffLib start weights).
+- `training/training/colab_loso.ipynb` — leave-one-subject-out with the v4 recipe, one
+  fold per person (six people: about 4 h on an L4, 9 h on a T4; resumes after a disconnect). First run
   `prepare_bundle.sh <path>/bundle_loso_v4.tar.gz` and put the file in
   `emotionlens_train/` on Drive. Summarize with
   `scripts/eval_loso.py --loso-dir`; results in `final_outputs/loso_v4/`.
@@ -95,5 +126,5 @@ They do download FER+ / RAF-DB themselves.
   (about 7 h on an L4; finished models are skipped after a disconnect). Uses the
   same bundle. Summarize with `scripts/compare_public_models.py`; results in
   `final_outputs/public_models/`.
-- `training/training/colab_personalization.ipynb` — architecture ablation,
-  leave-one-out personalization, lr ablation (1.5-2 h).
+- `training/training/archive/colab_personalization.ipynb` — archived, does not run:
+  it used a contaminated RAF-DB mirror.

@@ -9,6 +9,7 @@
   list; tests/test_schema.py checks that the two stay identical.
 """
 import os
+import re
 
 # ═══════════════════════════════════════════════════════════════
 # 0. Emotion classes (index order of the model's 7 logits)
@@ -100,7 +101,8 @@ TRACK_IOU_THRESH = 0.25  # min IoU to match a detection to a track
 #   best         — v7_kd/best.pt when present: ENet-B0 distilled from
 #                  (0.5*v4 + 0.5*v6_dinov2) with YuNet 5-pt alignment & fitted
 #                  temperature calibration; falls back to v2/best.pt otherwise.
-#   user1..user6 — v7_kd/personalized_user*.pt (or v2 fallback per user)
+#   userN        — v7_kd/personalized_userN.pt (or v2 fallback per user); every
+#                  such file is offered, a new person needs no edit here
 #   v6_dinov2    — optional DINOv2-Base Reg4 high-accuracy model
 #   v4           — optional ENet-B0 AffectNet teacher baseline
 #   best_v2      — v2/best.pt (ResNet-18 comparison baseline when v7 is active)
@@ -131,21 +133,25 @@ def _v7_entry(relpath, label, webcam_temperature=1.0):
     }
 
 
+def _personalized_entries(root, has_v7):
+    """One entry per personalized_userN.pt under root; v7 wins over v2."""
+    found = {}
+    for sub, make in (("v2", _resnet18_entry), ("v7_kd", _v7_entry)) if has_v7 else (("v2", _resnet18_entry),):
+        folder = os.path.join(root, sub)
+        for name in os.listdir(folder) if os.path.isdir(folder) else ():
+            m = re.fullmatch(r"personalized_user([1-9]\d*)\.pt", name)
+            if m:
+                found[int(m[1])] = make(f"{sub}/{name}", f"Personalized · user{m[1]}")
+    return {f"user{i}": found[i] for i in sorted(found)}
+
+
 _HAS_V7 = os.path.exists(os.path.join(_FINAL_OUTPUTS, "v7_kd", "best.pt"))
 
 if _HAS_V7:
     MODEL_REGISTRY = {
         "best": _v7_entry("v7_kd/best.pt", "General v7 · ENet-B0 KD", WEBCAM_TEMPERATURE),
     }
-    for _i in range(1, 7):
-        _ukey = f"user{_i}"
-        _v7_user = f"v7_kd/personalized_{_ukey}.pt"
-        if os.path.exists(os.path.join(_FINAL_OUTPUTS, _v7_user)):
-            MODEL_REGISTRY[_ukey] = _v7_entry(_v7_user, f"Personalized · {_ukey}")
-        else:
-            MODEL_REGISTRY[_ukey] = _resnet18_entry(
-                f"v2/personalized_{_ukey}.pt", f"Personalized · {_ukey}"
-            )
+    MODEL_REGISTRY.update(_personalized_entries(_FINAL_OUTPUTS, True))
     if os.path.exists(os.path.join(_FINAL_OUTPUTS, "v2", "best.pt")):
         MODEL_REGISTRY["best_v2"] = _resnet18_entry(
             "v2/best.pt", "General v2 (ResNet-18, comparison)"
@@ -153,12 +159,7 @@ if _HAS_V7:
 else:
     MODEL_REGISTRY = {
         "best": _resnet18_entry("v2/best.pt", "General v2 (retrained)"),
-        **{
-            f"user{i}": _resnet18_entry(
-                f"v2/personalized_user{i}.pt", f"Personalized · user{i}"
-            )
-            for i in range(1, 7)
-        },
+        **_personalized_entries(_FINAL_OUTPUTS, False),
     }
 
 MODEL_REGISTRY["best_v1"] = _resnet18_entry("best.pt", "General v1 (old, for comparison)")

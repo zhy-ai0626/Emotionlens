@@ -1,5 +1,5 @@
 """LOSO bookkeeping: nobody may be tested by a model that has seen them."""
-import re
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts"), str(ROOT / "training" / "training"), str(ROOT / "training")]
 
 import eval_loso  # noqa: E402
+import loso_folds  # noqa: E402
 import merge_ferplus  # noqa: E402
 from dataset import EmotionDataset  # noqa: E402
 from train import atomic_save, load_resume_state, self_subjects_by_split  # noqa: E402
@@ -29,10 +30,7 @@ def _datasets(tmp_path, val, test):
 
 
 def _val_of(subject):
-    body = SCRIPT[SCRIPT.index("loso_val_subject() {"):]
-    body = body[:body.index("\n}\n") + 3]
-    return subprocess.run(["bash", "-c", f"{body}loso_val_subject {subject}"],
-                          capture_output=True, text=True, check=True).stdout.strip()
+    return loso_folds.val_subject(subject, PEOPLE)
 
 
 @pytest.mark.parametrize("test", PEOPLE)
@@ -46,7 +44,12 @@ def test_every_fold_keeps_its_person_out(tmp_path, test):
 def test_everyone_validates_once_and_user5_matches_the_v4_split():
     assert sorted(map(_val_of, PEOPLE)) == PEOPLE
     assert _val_of("user5") == "user1"
-    assert sorted(re.search(r"LOSO_SUBJECTS:-([^}]+)}", SCRIPT)[1].split()) == PEOPLE
+    assert loso_folds.people(loso_folds.used_rows()) == PEOPLE
+
+
+def test_rule_gives_the_folds_of_the_published_run():
+    subjects = json.loads((ROOT / "final_outputs" / "loso_v4" / "summary.json").read_text())["subjects"]
+    assert {s: r["val"] for s, r in subjects.items()} == {s: [_val_of(s)] for s in PEOPLE}
 
 
 def test_training_stops_if_a_person_is_in_two_splits(tmp_path):

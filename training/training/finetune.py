@@ -1,7 +1,7 @@
 """Few-Shot Personalization: fine-tune the generic model on a target subject.
 
 Backbone-agnostic (works for resnet18, efficientnet_b0/b2, convnext_tiny, vgg16,
-and timm:*), uses burst-grouped stratified split, L2-SP regularization against
+and timm:*), uses a stratified split that never cuts through a capture burst, L2-SP regularization against
 the generic starting point, webcam augmentation, frozen-BN eval preservation, and
 safe calibration temperature clamping.
 """
@@ -37,25 +37,48 @@ for _cand in (PROJECT_ROOT.parent, PROJECT_ROOT):
 from shared.models import freeze_backbone_keep_top, set_frozen_bn_eval  # noqa: E402
 
 
+# Frames of one key press are at most this far apart; the timestamps of the first
+# 1203 photos are whole seconds, so 2 here can be just under 3 in reality.
+BURST_GAP_SECONDS = 2.0
+
+
 def burst_ids(df: pd.DataFrame) -> pd.Series:
-    """Group frames into capture bursts: same session folder, same label,
-    consecutive frame numbers (e.g. 0004/0005/0006)."""
-    parts = df["filepath"].str.replace("\\", "/", regex=False).str.split("/")
-    session = parts.str[-2]
-    frame_no = parts.str[-1].str.extract(r"(\d+)")[0].astype(float)
-    order = pd.DataFrame({"s": session, "n": frame_no, "y": df["final_label"]},
-                         index=df.index).sort_values(["s", "n"])
-    new = (order["s"] != order["s"].shift()) | (order["y"] != order["y"].shift()) \
-        | (order["n"] - order["n"].shift() != 1)
+    """Number the capture bursts: groups of near-identical frames.
+
+    Rows with a burst_id (capture.py writes one per key press) use it. For older
+    rows a new burst starts with another session folder, another instructed
+    emotion (capture_label, not the reviewed label: reviewers may label frames of
+    one burst differently) or a pause of more than BURST_GAP_SECONDS. Rows
+    without a timestamp fall back to consecutive frame numbers.
+    """
+    path = df["filepath"].astype(str).str.replace("\\", "/", regex=False).str.rsplit("/", n=1)
+    info = df.reindex(columns=["burst_id", "capture_label", "timestamp"])
+    label = info["capture_label"] if "capture_label" in df.columns else df["final_label"]
+    order = pd.DataFrame({
+        "folder": path.str[0],
+        "n": path.str[-1].str.extract(r"(\d+)")[0].astype(float),
+        "id": info["burst_id"].fillna("").astype(str),
+        "label": label.fillna("").astype(str),
+        "t": pd.to_datetime(info["timestamp"], format="ISO8601"),
+    }, index=df.index).sort_values(["folder", "n"])
+    prev = order.shift()
+    pause = (order["t"] - prev["t"]).dt.total_seconds()
+    # NaN pause = no timestamp on one of the two rows
+    apart = (pause.abs() > BURST_GAP_SECONDS).where(pause.notna(), order["n"] - prev["n"] != 1)
+    recorded = (order["id"] != "") | (prev["id"].fillna("") != "")
+    new = (order["folder"] != prev["folder"]) | (order["id"] != prev["id"]).where(
+        recorded, (order["label"] != prev["label"]) | apart)
     return new.cumsum().reindex(df.index)
 
 
 def _stratified_split(df: pd.DataFrame, eval_frac: float, seed: int):
-    """Per class, hold out ~eval_frac of the frames, taking whole bursts."""
+    """Hold out ~eval_frac of every class, in whole bursts. A burst with several
+    labels counts for its most common one, so it cannot end up on both sides."""
     rng = np.random.default_rng(seed)
     bursts = burst_ids(df)
+    main_label = bursts.map(df["final_label"].groupby(bursts).agg(lambda s: s.mode().iloc[0]))
     ft_idx, ev_idx = [], []
-    for _, grp in df.groupby("final_label"):
+    for _, grp in df.groupby(main_label):
         groups = bursts.loc[grp.index].unique()
         rng.shuffle(groups)
         target = max(1, int(round(len(grp) * eval_frac)))
@@ -247,6 +270,7 @@ def main():
     if not demo_mode:
         save_dict["generic_acc"] = float(generic["acc"])
         save_dict["personalized_acc"] = float(personalized["acc"])
+        save_dict["ft_eval_files"] = ev_df["filepath"].tolist()
     torch.save(save_dict, out_pt)
     print(f"\nsaved: {out_pt}")
 
@@ -258,6 +282,7 @@ def main():
         "backbone": backbone,
         "ft_train_n": int(len(ft_df)),
         "ft_eval_n": int(len(ev_df)),
+        "ft_eval_bursts": int(burst_ids(ev_df).nunique()),
         "ft_epochs": args.epochs,
         "lr": args.lr,
         "calibration": base_calib,

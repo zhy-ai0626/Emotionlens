@@ -67,6 +67,9 @@ HALF = torch.float16 if DEV == "cuda" else torch.float32
 def frame_of(p):                      # same as scripts/eval_loso.py webcam_frame
     img = cv2.imread(str(p))
     assert img is not None, p
+    if Path(p).name.startswith("frame_"):        # full camera frame, see webcam_frame
+        s = min(1.0, 480 / min(img.shape[:2]))
+        return cv2.resize(img, (round(img.shape[1] * s), round(img.shape[0] * s)))
     fr = np.full((480, 640, 3), 200, np.uint8)
     h, w = img.shape[:2]
     s = min(320 / h, 320 / w)
@@ -88,8 +91,9 @@ def load_views(size):
         fr = frame_of(DATA / fp.replace("\\", "/"))
         d = det.detect(fr)
         if d:
-            c = align_face_5pt(fr, d[0]["landmarks"], d[0]["bbox"], size=size)
-            b = square_crop_face(fr, d[0]["bbox"], size=size)
+            d = max(d, key=lambda f: f["bbox"][2] * f["bbox"][3])
+            c = align_face_5pt(fr, d["landmarks"], d["bbox"], size=size)
+            b = square_crop_face(fr, d["bbox"], size=size)
         else:
             miss += 1
             c = b = square_crop_face(fr, None, size=size)

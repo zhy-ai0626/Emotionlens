@@ -18,6 +18,7 @@ cp "$REPO_ROOT/backend/assets/face_detection_yunet.onnx" "$STAGING/backend/asset
 # Training scripts, configs, and raw self-captured images
 cp "$TRAINING_ROOT/colab_run.sh" "$STAGING/"
 cp "$TRAINING_ROOT/merge_ferplus.py" "$STAGING/"
+cp "$TRAINING_ROOT/loso_folds.py" "$STAGING/"
 cp "$TRAINING_ROOT/prelabels.csv" "$STAGING/"
 cp "$TRAINING_ROOT/self_subject_split.json" "$STAGING/"
 cp -R "$TRAINING_ROOT/raw" "$STAGING/raw"
@@ -43,5 +44,5 @@ COPYFILE_DISABLE=1 tar \
 echo "✓ wrote $OUT  (mode=$MODE)"
 ls -lh "$OUT"
 echo ""
-echo "Next: upload $OUT to Google Drive root, open colab_train.ipynb in Colab, and run:"
+echo "Next: upload $OUT to Google Drive root, open colab_train.ipynb in Colab. It runs:"
 echo "    !bash /content/colab_run.sh"
