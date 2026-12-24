@@ -8,14 +8,12 @@ in on every call.
 import os
 import sys
 import time
-from functools import lru_cache
 from pathlib import Path
 
 import cv2
 import numpy as np
 import torch
 from PIL import Image
-from torchvision import transforms
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
@@ -106,19 +104,28 @@ def crop_rect(box, width, height, rule=CROP_RULE_LEGACY):
 
 
 # ── Preprocessing & prediction ─────────────────────────────────
-@lru_cache(maxsize=4)
-def _transform(img_size):
-    return transforms.Compose([
-        transforms.Resize((img_size, img_size)),
-        transforms.ToTensor(),
-        transforms.Normalize(NORM_MEAN, NORM_STD),
-    ])
+# Exact ImageNet normalization for each possible 8-bit RGB channel value.
+# YuNet already aligned the input to the model size. Avoid a PIL round-trip,
+# per-face float arithmetic and a second copy when assembling a batch.
+_RGB_LUT = ((np.arange(256, dtype=np.float32) / 255 - np.array(NORM_MEAN, np.float32)[:, None])
+            / np.array(NORM_STD, np.float32)[:, None])
+
+
+def _preprocess_batch(crops, img_size):
+    batch = np.empty((len(crops), 3, img_size, img_size), dtype=np.float32)
+    for dest, bgr in zip(batch, crops):
+        if bgr.shape[:2] != (img_size, img_size):
+            # Keep the training pipeline's bilinear antialiasing for v1/v2.
+            bgr = np.asarray(Image.fromarray(bgr).resize(
+                (img_size, img_size), resample=Image.Resampling.BILINEAR))
+        for plane, channel, lut in zip(dest, reversed(cv2.split(bgr)), _RGB_LUT):
+            cv2.LUT(channel, lut, dst=plane)
+    return torch.from_numpy(batch)
 
 
 def preprocess_face(face_bgr, img_size=IMG_SIZE):
     """BGR crop → normalised 1×3×S×S tensor."""
-    face_pil = Image.fromarray(cv2.cvtColor(face_bgr, cv2.COLOR_BGR2RGB))
-    return _transform(img_size)(face_pil).unsqueeze(0)
+    return _preprocess_batch([face_bgr], img_size)
 
 
 _BIAS_CACHE = {}
@@ -131,7 +138,7 @@ def _bias_on(bias, device):
     return _BIAS_CACHE[key]
 
 
-@torch.no_grad()
+@torch.inference_mode()
 def predict_logits(model, faces_tensor, device, calibration=None, use_tta=False):
     """Calibrated logits, shape (N, 7), in EMO order: (raw + bias) / temperature."""
     if faces_tensor is None:
@@ -157,7 +164,7 @@ def _softmax_np(logits: np.ndarray) -> np.ndarray:
     return e / np.sum(e, axis=1, keepdims=True)
 
 
-@torch.no_grad()
+@torch.inference_mode()
 def predict_batch(model, faces_tensor, device, calibration=None, use_tta=False):
     """Calibrated softmax probabilities, shape (N, 7), in EMO order."""
     logits = predict_logits(model, faces_tensor, device, calibration, use_tta=use_tta)
@@ -375,7 +382,7 @@ class EngineFER:
         if self.device in ("cuda", "mps"):
             try:
                 dummies: dict[int, torch.Tensor] = {}
-                with torch.no_grad():
+                with torch.inference_mode():
                     for k, m in self._loaded.items():
                         sz = int(self._meta[k]["img_size"])
                         if sz not in dummies:
@@ -399,7 +406,7 @@ class EngineFER:
         return self._labels.get(key, key)
 
     # ── inference ──
-    @torch.no_grad()
+    @torch.inference_mode()
     def compare_face(self, frame_bgr, bbox, model_keys, use_tta=None):
         """Run several preloaded models on one face (m7 · Model Compare)."""
         x, y, w, h = (int(v) for v in bbox[:4])
@@ -432,7 +439,7 @@ class EngineFER:
             if dets:
                 best = max(dets, key=lambda d: d["bbox"][2] * d["bbox"][3])
                 aligned = align_face_5pt(roi, best["landmarks"], best["bbox"], size=sz)
-                t = preprocess_face(aligned, sz)
+                t = preprocess_face(aligned, sz).to(self.device)
             else:
                 t = _get_plain_tensor(sz)
             aligned_cache[sz] = t
@@ -440,7 +447,7 @@ class EngineFER:
 
         def _get_plain_tensor(sz: int) -> torch.Tensor:
             if sz not in plain_cache:
-                plain_cache[sz] = preprocess_face(face_bgr, sz)
+                plain_cache[sz] = preprocess_face(face_bgr, sz).to(self.device)
             return plain_cache[sz]
 
         results = {}
@@ -473,7 +480,7 @@ class EngineFER:
         tta = USE_TTA if use_tta is None else bool(use_tta)
         H, W = frame.shape[:2]
 
-        rects, tensors = [], []
+        rects, crops = [], []
         use_yunet = (meta["crop_rule"] == CROP_RULE_YUNET_ALIGN or self.detector is None) and self.yunet is not None
         if use_yunet:
             min_side = min(MIN_CROP_PX, 64) if meta["crop_rule"] == CROP_RULE_YUNET_ALIGN else MIN_CROP_PX
@@ -490,7 +497,7 @@ class EngineFER:
                         continue
                     crop_bgr = frame[y1:y2, x1:x2]
                     rects.append((x1, y1, x2 - x1, y2 - y1))
-                tensors.append(preprocess_face(crop_bgr, img_sz))
+                crops.append(crop_bgr)
         elif self.detector is not None:
             boxes, _ = self.detector.detect(Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)))
             if boxes is not None:
@@ -498,12 +505,12 @@ class EngineFER:
                     x1, y1, x2, y2 = crop_rect(box.tolist(), W, H, meta["crop_rule"])
                     if x2 - x1 < MIN_CROP_PX or y2 - y1 < MIN_CROP_PX:
                         continue
-                    tensors.append(preprocess_face(frame[y1:y2, x1:x2], img_sz))
+                    crops.append(frame[y1:y2, x1:x2])
                     rects.append((x1, y1, x2 - x1, y2 - y1))
 
-        if not tensors:
+        if not crops:
             return rects, []
-        batch = torch.cat(tensors, dim=0)
+        batch = _preprocess_batch(crops, img_sz)
         if return_logits:
             out = predict_logits(model, batch, self.device, meta["calibration"], use_tta=tta)
         else:

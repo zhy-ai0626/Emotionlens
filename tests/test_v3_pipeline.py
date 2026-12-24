@@ -283,3 +283,25 @@ def test_multi_teacher_kd_step(tmp_path):
     assert torch.equal(next(teachers[0]["model"].parameters()), t1_before)
     assert all(p.grad is None for t in teachers for p in t["model"].parameters())
     assert not torch.equal(next(student.parameters()), s_before)
+
+
+@pytest.mark.parametrize("side", [112, 224, 260])
+def test_batch_preprocessing_matches_training_transform_exactly(side):
+    import cv2
+    from PIL import Image
+    from torchvision import transforms
+    from backend.config import NORM_MEAN, NORM_STD
+    from backend.engine_fer import _preprocess_batch, preprocess_face
+
+    rng = np.random.default_rng(42)
+    crops = [rng.integers(0, 256, (h, w, 3), dtype=np.uint8)
+             for h, w in [(side, side), (350, 199), (93, 124)]]
+    reference = transforms.Compose([
+        transforms.Resize((side, side)),
+        transforms.ToTensor(),
+        transforms.Normalize(NORM_MEAN, NORM_STD),
+    ])
+    expected = torch.stack([reference(Image.fromarray(cv2.cvtColor(crop, cv2.COLOR_BGR2RGB)))
+                            for crop in crops])
+    assert torch.equal(_preprocess_batch(crops, side), expected)
+    assert torch.equal(preprocess_face(crops[0], side), expected[:1])
