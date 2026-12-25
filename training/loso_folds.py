@@ -28,6 +28,8 @@ from pathlib import Path
 PRELABELS = Path(__file__).resolve().parent / "prelabels.csv"
 CLASSES_7 = {"neutral", "happiness", "surprise", "sadness", "anger", "disgust", "fear"}
 VAL_OFFSET = 2
+# photos_sha256 of the 1112 photos behind final_outputs/loso_v4, which ran before plan.json existed.
+PUBLISHED_PHOTOS = "5b9517ba61be032517042ba7626f13ee6e8edfad77eb2df784b369c5df44e7ab"
 
 
 def used_rows(prelabels: Path = PRELABELS) -> list[dict]:
@@ -70,7 +72,10 @@ def lock_plan(loso_dir: Path, plan: dict) -> None:
         if json.loads(path.read_text()) != plan:
             raise SystemExit(f"{path} was made for other people, photos or labels. {advice}")
         return
-    for fold in sorted(loso_dir.glob("fold_*")):        # a run from before plan.json existed
+    folds = sorted(loso_dir.glob("fold_*"))             # a run from before plan.json existed
+    if folds and plan["photos_sha256"] != PUBLISHED_PHOTOS:
+        raise SystemExit(f"{loso_dir} has folds but no plan.json: they were trained on other photos or labels. {advice}")
+    for fold in folds:
         history, test = fold / "history.json", fold.name.removeprefix("fold_")
         if not history.is_file():
             raise SystemExit(f"{fold} was started without a plan, its people are unknown. {advice}")

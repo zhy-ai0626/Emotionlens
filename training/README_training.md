@@ -93,15 +93,24 @@ edited; everything below reads the people from `prelabels.csv`:
    after seeing results. More people change some folds (with user7, user5 is
    validated by user7 instead of user1), so rerun **all** folds under a new
    `RUN_TAG`. `loso/plan.json` locks the folds and a hash of the photo list;
-   `colab_run.sh` stops if a results folder belongs to other data.
+   `colab_run.sh` stops if a results folder belongs to other data. A folder from
+   before `plan.json` is only accepted for the 1112 photos of `loso_v4`.
 3. **Personalization.** `colab_run.sh` fine-tunes everybody. The held-out photos are
    whole capture bursts and are recorded in the checkpoint (`ft_eval_files`).
+   **Its scores are not those of a new person**: the generic model it starts from
+   was trained on the same people (everybody but `val` and `test` in
+   `self_subject_split.json`), including the photos held out here. The report says
+   so in `generic_saw_target` (true; null if the checkpoint does not record its
+   people, as all models before 2026-12-25 and distilled ones). For an honest
+   before / after start from the fold that never saw the person:
+   `python training.py finetune --target user7 --ckpt <results>/loso/fold_user7/best.pt`.
 4. **App.** Put `personalized_userN.pt` in `final_outputs/v7_kd/`; it appears in the
    model list by itself.
 
-**Bursts.** `finetune.burst_ids()` uses the recorded `burst_id`. The first 1203
-photos have none; there a burst ends with another instructed emotion or a pause of
-more than 2 s. Until 2026-12-25 bursts were guessed from file numbers and the
+**Bursts.** In `finetune.burst_ids()` a burst ends with another instructed emotion or
+a pause of more than 2 s; frames with the same recorded `burst_id` always stay
+together. Two quick key presses for one emotion are therefore one burst. The first
+1203 photos have no `burst_id`. Until 2026-12-25 bursts were guessed from file numbers and the
 *reviewed* label, which left 28 of 288 evaluation photos within 1 s of a training
 photo (13 in the same second). With the new rule it is 6 of 252 (0 in the same
 second); those 6 show another instructed emotion. So the personalization scores

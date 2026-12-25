@@ -67,7 +67,7 @@ def webcam_frame(path: Path) -> np.ndarray:
     img = cv2.imread(str(path))
     if img is None:
         raise FileNotFoundError(f"Could not read image: {path}")
-    if Path(path).name.startswith("frame_"):
+    if is_full_frame(path):
         h, w = img.shape[:2]
         s = min(1.0, 480 / min(h, w))
         return cv2.resize(img, (round(w * s), round(h * s)))
@@ -77,6 +77,20 @@ def webcam_frame(path: Path) -> np.ndarray:
     f = cv2.resize(img, (int(w * s), int(h * s)))
     frame[80:80 + f.shape[0], 160:160 + f.shape[1]] = f
     return frame
+
+
+def is_full_frame(path) -> bool:
+    return Path(path).name.startswith("frame_")
+
+
+def mtcnn_face(boxes, probs, path) -> list[float]:
+    """The participant's box. In a full frame the largest face, as for YuNet: a
+    sharper face in the background may score higher. The old face crops keep the
+    most confident box, which the published v1 and v2 numbers were made with."""
+    boxes = np.asarray(boxes)
+    if is_full_frame(path):
+        return boxes[int(np.argmax((boxes[:, 2] - boxes[:, 0]) * (boxes[:, 3] - boxes[:, 1])))].tolist()
+    return boxes[int(np.argmax(probs))].tolist()
 
 
 def largest_face(dets: list[dict]) -> dict | None:
@@ -133,7 +147,7 @@ def _prepare_samples(df: pd.DataFrame, use_mtcnn: bool = True) -> list[dict]:
         if mtcnn is not None:
             boxes, probs = mtcnn.detect(Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)))
             if boxes is not None:
-                m_box = boxes[int(np.argmax(probs))].tolist()
+                m_box = mtcnn_face(boxes, probs, r["filepath"])
         samples.append({
             "subject": r["subject"],
             "burst": r["burst"],
@@ -323,6 +337,15 @@ def confidence_report(y: np.ndarray, probs: np.ndarray, subjects: np.ndarray, t_
     return out
 
 
+def reference_roles(ckpt: dict, people: list[str], locked: dict) -> dict[str, str]:
+    """train, val or test: what each person was to the reference model. Newer
+    checkpoints say so themselves, older ones had the locked split. Anybody in
+    neither was recorded later: unseen."""
+    split = ckpt.get("self_subjects")
+    role = {s: name for name, who in split.items() for s in who} if split else locked
+    return {s: role.get(s, "unseen") for s in people}
+
+
 def _run_loso(loso_dir: Path, samples, y, subjects, bursts, dev, tta, reference: Path | None) -> dict:
     people = sorted(np.unique(subjects))
     found = [s for s in people if (loso_dir / f"fold_{s}" / "history.json").is_file()]
@@ -377,11 +400,12 @@ def _run_loso(loso_dir: Path, samples, y, subjects, bursts, dev, tta, reference:
             diffs[f"{k}: our training minus public weights"] = paired(
                 rows, found, lambda r: r["training_pipeline"][k]["trained"] - r["training_pipeline"][k]["public_weights"])
     if ref is not None:
-        # The reference has the locked split: only its training people were memorised.
-        role = json.loads((ROOT / "training" / "self_subject_split.json").read_text())
-        for s in found:
-            rows[s]["reference"]["role"] = role.get(s, "train")
-        for name in ("train", "val", "test"):
+        # Only its training people were memorised.
+        locked = json.loads((ROOT / "training" / "self_subject_split.json").read_text())
+        ckpt = torch.load(reference, map_location="cpu", weights_only=True)
+        for s, role in reference_roles(ckpt, found, locked).items():
+            rows[s]["reference"]["role"] = role
+        for name in ("train", "val", "test", "unseen"):
             who = [s for s in found if rows[s]["reference"]["role"] == name]
             if who:
                 for k in ("acc", "macro_f1"):

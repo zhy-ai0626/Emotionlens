@@ -12,8 +12,9 @@ Features
 - Asks for the participant's consent before the camera opens
 - Saves the full camera frame and writes the face box to the manifest, so faces
   can be cut again with another detector; frames without a found face are kept
-- One burst_id per key press (candid: per 10 s of a clip), so near-identical
-  frames can be kept on one side of a train/test split
+- One burst_id per key press (candid: per clip), so near-identical frames can be
+  kept on one side of a train/test split
+- Every frame is in the manifest as soon as it is saved
 - Refuses a session folder that already exists
 - Live per-class counts on the webcam window (so you can see what's missing)
 - Shutter sound (macOS afplay; otherwise terminal bell)
@@ -38,12 +39,14 @@ from __future__ import annotations
 
 import argparse
 import csv
+import io
 import os
 import re
 import subprocess
 import sys
 import time
 from collections import Counter
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
@@ -100,10 +103,93 @@ CONSENT_ANSWER = "I AGREE"
 
 DEFAULT_TARGET_PER_CLASS = 15
 BLUR_THRESHOLD_DEFAULT = 100.0
-CANDID_BURST_SECONDS = 10.0   # neighbouring candid frames look alike too
+# After SPACE in candid mode: lets the last expression fade, and keeps two clips
+# further apart than finetune.BURST_GAP_SECONDS, so they are separate bursts.
+CLIP_GAP_SECONDS = 3.0
+CAMERA_TIMEOUT = 5.0          # seconds without a picture before giving up
+LOCK_TIMEOUT = 10.0
 SUBJECT_PATTERN = re.compile(r"^user[1-9]\d*$")  # user1..user99
 SESSION_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
 SOUND_FILE_MAC = "/System/Library/Sounds/Tink.aiff"
+
+
+if os.name == "nt":
+    import msvcrt
+
+    def _try_lock(f):
+        f.seek(0)
+        msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+
+    def _unlock(f):
+        f.seek(0)
+        msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+else:
+    import fcntl
+
+    def _try_lock(f):
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def _unlock(f):
+        fcntl.flock(f, fcntl.LOCK_UN)
+
+
+@contextmanager
+def manifest_lock():
+    """Only one program at a time may change captures.csv (recording and two
+    annotators can run side by side). The system frees the lock if one dies."""
+    with MANIFEST.with_name("captures.lock").open("a+") as f:
+        give_up = time.monotonic() + LOCK_TIMEOUT
+        while True:
+            try:
+                _try_lock(f)
+                break
+            except OSError:
+                if time.monotonic() > give_up:
+                    raise SystemExit(f"ERROR: another program keeps {MANIFEST.name} locked.") from None
+                time.sleep(0.05)
+        try:
+            yield
+        finally:
+            _unlock(f)
+
+
+def replace_file(path: Path, text: str) -> None:
+    """Write the whole file or leave the old one as it was."""
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        with tmp.open("w", newline="", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except OSError as e:
+        tmp.unlink(missing_ok=True)
+        raise SystemExit(f"ERROR: cannot write {path} ({e}). Is it open in another program?") from e
+
+
+def read_rows(path: Path, columns: list[str]) -> list[dict]:
+    if not path.exists():
+        raise SystemExit(f"ERROR: {path} not found")
+    with path.open(newline="", encoding="utf-8") as f:
+        reader = csv.DictReader(f)
+        if reader.fieldnames != columns:
+            raise SystemExit(f"ERROR: {path} has columns {reader.fieldnames}, expected {columns}")
+        return list(reader)
+
+
+def csv_text(rows: list[dict], columns: list[str], header: bool = True) -> str:
+    buf = io.StringIO()
+    w = csv.DictWriter(buf, columns, lineterminator="\n")
+    if header:
+        w.writeheader()
+    w.writerows(rows)
+    return buf.getvalue()
+
+
+def update_manifest(change) -> None:
+    """Replace the rows of captures.csv by change(rows), read again just before
+    writing: a copy from earlier may lack what others wrote in the meantime."""
+    with manifest_lock():
+        rows = change(read_rows(MANIFEST, MANIFEST_COLUMNS))
+        replace_file(MANIFEST, csv_text(rows, MANIFEST_COLUMNS))
 
 
 def ensure_manifest() -> None:
@@ -122,8 +208,12 @@ def ensure_manifest() -> None:
 def append_manifest(rows: list[dict]) -> None:
     if not rows:
         return
-    with MANIFEST.open("a", newline="", encoding="utf-8") as f:
-        csv.DictWriter(f, MANIFEST_COLUMNS, lineterminator="\n").writerows(rows)
+    with manifest_lock():
+        try:
+            with MANIFEST.open("a", newline="", encoding="utf-8") as f:
+                f.write(csv_text(rows, MANIFEST_COLUMNS, header=False))
+        except OSError as e:
+            raise SystemExit(f"ERROR: cannot write {MANIFEST} ({e}). Is it open in another program?") from e
 
 
 def new_session_dir(subject: str, session: str) -> Path:
@@ -161,8 +251,37 @@ def detect_largest_face(frame):
     return max((f["bbox"] for f in faces), key=lambda b: b[2] * b[3])
 
 
+class Camera:
+    """The webcam. read() gives up when it delivers nothing for CAMERA_TIMEOUT
+    seconds (unplugged, taken by another program)."""
+
+    def __init__(self):
+        self.cap = cv2.VideoCapture(0)
+        if not self.cap.isOpened():
+            raise RuntimeError(
+                "could not open the webcam (index 0). "
+                "Check System Settings -> Privacy & Security -> Camera permission."
+            )
+        self.last_ok = time.monotonic()
+        self.release = self.cap.release
+        print_camera_info(self.cap)
+
+    def read(self):
+        ok, frame = self.cap.read()
+        now = time.monotonic()
+        if ok:
+            self.last_ok = now
+        elif now - self.last_ok > CAMERA_TIMEOUT:
+            raise SystemExit(f"ERROR: no picture from the camera for {CAMERA_TIMEOUT:.0f} s, stopped. "
+                             f"Everything recorded so far is saved.")
+        else:
+            time.sleep(0.05)
+        return ok, frame
+
+
 class Recorder:
-    """Writes the frames of one session and remembers their manifest rows."""
+    """Writes the frames of one session. Each one is entered in the manifest at
+    once: a picture without its consent and burst entry would be useless."""
 
     def __init__(self, subject: str, session: str, mode: str, consent: str):
         self.out_dir = new_session_dir(subject, session)
@@ -181,8 +300,6 @@ class Recorder:
         """Save the whole frame, whether or not a face is found in it."""
         self.counter += 1
         path = self.out_dir / f"{FRAME_PREFIX}{self.counter:04d}.jpg"
-        if not cv2.imwrite(str(path), frame, [cv2.IMWRITE_JPEG_QUALITY, 95]):
-            raise RuntimeError(f"could not write {path}")
         box = detect_largest_face(frame)
         if box is None:
             print(f"  {path.name}: no face found, kept anyway")
@@ -194,16 +311,25 @@ class Recorder:
             "burst_id": self.burst_id,
             **dict(zip(("face_x", "face_y", "face_w", "face_h"), box or [""] * 4)),
         }
+        try:
+            if not cv2.imwrite(str(path), frame, [cv2.IMWRITE_JPEG_QUALITY, 95]):
+                raise RuntimeError(f"could not write {path}")
+            append_manifest([row])
+        except BaseException:
+            path.unlink(missing_ok=True)
+            raise
         self.rows.append(row)
         return row
 
     def undo(self) -> list[dict]:
-        """Delete the most recent burst: files and rows."""
+        """Delete the most recent burst: rows, then files."""
         if not self.rows:
             print("  (nothing to undo)")
             return []
         last = self.rows[-1]["burst_id"]
         gone = [r for r in self.rows if r["burst_id"] == last]
+        names = {r["filepath"] for r in gone}
+        update_manifest(lambda rows: [r for r in rows if r["filepath"] not in names])
         for r in gone:
             (ROOT / r["filepath"]).unlink(missing_ok=True)
         self.rows = [r for r in self.rows if r["burst_id"] != last]
@@ -338,13 +464,7 @@ def print_session_summary(class_counts: Counter, target: int,
 def posed_mode(subject: str, session: str, consent: str, burst: int, target: int,
                countdown_sec: float, blur_threshold: float,
                sound: bool) -> None:
-    cap = cv2.VideoCapture(0)
-    if not cap.isOpened():
-        raise RuntimeError(
-            "could not open the webcam (index 0). "
-            "Check System Settings -> Privacy & Security -> Camera permission."
-        )
-    print_camera_info(cap)
+    cap = Camera()
 
     rec = Recorder(subject, session, "posed", consent)
 
@@ -427,7 +547,6 @@ def posed_mode(subject: str, session: str, consent: str, burst: int, target: int
     finally:
         cap.release()
         cv2.destroyAllWindows()
-        append_manifest(rec.rows)
 
     print(f"\nsaved {len(rec.rows)} images to {rec.out_dir}")
     print_session_summary(class_counts, target, subject)
@@ -435,24 +554,19 @@ def posed_mode(subject: str, session: str, consent: str, burst: int, target: int
 
 def candid_mode(subject: str, session: str, consent: str, interval: float,
                 duration: float, blur_threshold: float, sound: bool) -> None:
-    cap = cv2.VideoCapture(0)
-    if not cap.isOpened():
-        raise RuntimeError(
-            "could not open the webcam (index 0). "
-            "Check System Settings -> Privacy & Security -> Camera permission."
-        )
-    print_camera_info(cap)
+    cap = Camera()
 
     rec = Recorder(subject, session, "candid", consent)
 
     print("\n=== CANDID mode (natural snapshots) ===")
     print(f"subject: {subject}   session: {session}")
     print(f"one snapshot every {interval}s for {duration}s   sound: {'on' if sound else 'off'}")
-    print("Press SPACE when the next clip starts, ESC to stop early.\n")
+    print("Press SPACE at the start of every clip, also the first. ESC stops early.\n")
 
     start = time.time()
     last = -interval
-    clip, burst_start = 1, None
+    clip = 0                    # 0 = before the first clip
+    rec.new_burst("c00-")
     try:
         while True:
             elapsed = time.time() - start
@@ -464,27 +578,25 @@ def candid_mode(subject: str, session: str, consent: str, interval: float,
             cv2.imshow("Capture (CANDID)", overlay(frame, [
                 f"elapsed: {elapsed:.1f}s / {duration}s",
                 f"clip {clip}   captured: {rec.counter}",
-                "SPACE next clip | ESC quit",
+                "SPACE clip starts | ESC quit",
             ]))
             if elapsed - last >= interval:
                 if is_blurry(frame, blur_threshold):
                     last = elapsed  # do not retry the same blurry frame
                     continue
-                if burst_start is None or elapsed - burst_start >= CANDID_BURST_SECONDS:
-                    rec.new_burst(f"c{clip:02d}-")
-                    burst_start = elapsed
                 rec.save(frame)
                 last = elapsed
                 play_shutter_sound(sound)
             key = cv2.waitKey(1) & 0xFF
             if key == ord(" "):
-                clip, burst_start = clip + 1, None
+                clip += 1
+                rec.new_burst(f"c{clip:02d}-")
+                last = elapsed + CLIP_GAP_SECONDS - interval
             elif key == 27:
                 break
     finally:
         cap.release()
         cv2.destroyAllWindows()
-        append_manifest(rec.rows)
     print(f"\ncaptured {len(rec.rows)} images to {rec.out_dir}")
 
 

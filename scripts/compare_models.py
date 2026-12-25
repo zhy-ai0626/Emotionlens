@@ -26,6 +26,7 @@ sys.path.insert(0, str(ROOT / "training" / "training"))
 
 from backend.config import EMO_CLASSES, MIN_FACE_PX  # noqa: E402
 from backend.engine_fer import crop_rect, load_checkpoint, pick_device, predict_batch, preprocess_face  # noqa: E402
+from eval_loso import mtcnn_face  # noqa: E402
 from eval_self import macro_f1, webcam_frame  # noqa: E402
 from finetune import burst_ids  # noqa: E402
 from shared.face_align import load_mtcnn  # noqa: E402
@@ -62,7 +63,7 @@ def main():
         boxes, probs = mtcnn.detect(Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)))
         if boxes is None:
             continue
-        samples.append((frame, boxes[int(np.argmax(probs))].tolist()))
+        samples.append((frame, mtcnn_face(boxes, probs, r["filepath"])))
         rows.append(i)
     df = df.loc[rows]
     y = df["final_label"].map(EMO_CLASSES.index).to_numpy()

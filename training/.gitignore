@@ -1,3 +1,5 @@
 # Consent times and unreviewed labels of participants stay on the project computers;
 # reviewed labels go to prelabels.csv (label_captures.py import).
-captures*.csv
+# Also covers the lock file, backups and an interrupted write (captures.csv.tmp).
+captures*
+*.tmp

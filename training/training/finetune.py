@@ -45,11 +45,13 @@ BURST_GAP_SECONDS = 2.0
 def burst_ids(df: pd.DataFrame) -> pd.Series:
     """Number the capture bursts: groups of near-identical frames.
 
-    Rows with a burst_id (capture.py writes one per key press) use it. For older
-    rows a new burst starts with another session folder, another instructed
-    emotion (capture_label, not the reviewed label: reviewers may label frames of
-    one burst differently) or a pause of more than BURST_GAP_SECONDS. Rows
-    without a timestamp fall back to consecutive frame numbers.
+    A new burst starts with another session folder, another instructed emotion
+    (capture_label, not the reviewed label: reviewers may label frames of one
+    burst differently) or a pause of more than BURST_GAP_SECONDS. Frames with the
+    same burst_id (capture.py writes one per key press or clip) always stay
+    together; another burst_id alone is not enough, because two quick presses for
+    the same emotion look alike too. Rows without a timestamp fall back to
+    consecutive frame numbers.
     """
     path = df["filepath"].astype(str).str.replace("\\", "/", regex=False).str.rsplit("/", n=1)
     info = df.reindex(columns=["burst_id", "capture_label", "timestamp"])
@@ -63,11 +65,11 @@ def burst_ids(df: pd.DataFrame) -> pd.Series:
     }, index=df.index).sort_values(["folder", "n"])
     prev = order.shift()
     pause = (order["t"] - prev["t"]).dt.total_seconds()
+    same_id = (order["id"] != "") & (order["id"] == prev["id"])
     # NaN pause = no timestamp on one of the two rows
-    apart = (pause.abs() > BURST_GAP_SECONDS).where(pause.notna(), order["n"] - prev["n"] != 1)
-    recorded = (order["id"] != "") | (prev["id"].fillna("") != "")
-    new = (order["folder"] != prev["folder"]) | (order["id"] != prev["id"]).where(
-        recorded, (order["label"] != prev["label"]) | apart)
+    apart = (pause.abs() > BURST_GAP_SECONDS).where(
+        pause.notna(), (order["n"] - prev["n"] != 1) | (order["id"] != prev["id"].fillna("")))
+    new = (order["folder"] != prev["folder"]) | (~same_id & ((order["label"] != prev["label"]) | apart))
     return new.cumsum().reindex(df.index)
 
 
@@ -92,6 +94,19 @@ def _stratified_split(df: pd.DataFrame, eval_frac: float, seed: int):
             else:
                 ft_idx.extend(idx)
     return df.loc[ft_idx].reset_index(drop=True), df.loc[ev_idx].reset_index(drop=True)
+
+
+def generic_saw_target(ckpt: dict, target: str) -> bool | None:
+    """Was the person among the training or validation people of the generic
+    checkpoint? Then its score on their held-out photos, and the personalized one
+    built on it, are too good. None = the checkpoint does not say, or it was
+    distilled from teachers that may know the person."""
+    split = ckpt.get("self_subjects")
+    if split and target in [*split["train"], *split["val"]]:
+        return True
+    if not split or ckpt.get("teachers"):
+        return None
+    return False
 
 
 def _pick_device(name):
@@ -150,6 +165,11 @@ def main():
     df = df[df["reviewed"].astype(str).str.lower() == "true"]
     df = df[df["final_label"].isin(CLASSES)]
     demo_mode = args.target == "all"
+    saw_target = generic_saw_target(ckpt, args.target)
+    if not demo_mode and saw_target is not False:
+        print(f"NOTE: {args.ckpt} {'was trained or selected' if saw_target else 'may have been trained'} with "
+              f"photos of {args.target}, so the scores below do not show how well this works for a new "
+              f"person. For that, start from their LOSO fold: --ckpt .../loso/fold_{args.target}/best.pt")
     if not demo_mode:
         df = df[df["subject"] == args.target].copy()
         if df.empty:
@@ -270,6 +290,7 @@ def main():
     if not demo_mode:
         save_dict["generic_acc"] = float(generic["acc"])
         save_dict["personalized_acc"] = float(personalized["acc"])
+        save_dict["generic_saw_target"] = saw_target
         save_dict["ft_eval_files"] = ev_df["filepath"].tolist()
     torch.save(save_dict, out_pt)
     print(f"\nsaved: {out_pt}")
@@ -280,6 +301,7 @@ def main():
     report = {
         "target": args.target,
         "backbone": backbone,
+        "generic_saw_target": saw_target,
         "ft_train_n": int(len(ft_df)),
         "ft_eval_n": int(len(ev_df)),
         "ft_eval_bursts": int(burst_ids(ev_df).nunique()),
