@@ -2,10 +2,14 @@
 import time
 import random
 from backend.lenses import BaseLens
-from backend.config import EMOTION_VA, EMO_CLASSES, L5_HIT_THRESHOLD, L5_TIME_PER_TARGET, L5_TOTAL_ROUNDS, L5_TOTAL_TIME, L5_MAX_SCORE, L5_SCORE_MULTIPLIER
+from backend.config import (
+    L5_HIT_THRESHOLD, L5_MAX_SCORE, L5_SCORE_MULTIPLIER, L5_TARGETS,
+    L5_TIME_PER_TARGET, L5_TOTAL_ROUNDS, L5_TOTAL_TIME,
+)
 
 
 class MimicGameLens(BaseLens):
+    history_window = 5.0   # only the latest frame is read
     id = "m5"
     title = "Mimic Game"
 
@@ -25,28 +29,25 @@ class MimicGameLens(BaseLens):
         self._round = 0
         self._best = 0
         self._game_over = False
-        self._pick_new_target(time.time())
+        self._pick_new_target(self.start_ts if self._clock_mode == "external" else time.time())
 
     def _on_reset(self):
         self._on_start()
 
     def _pick_new_target(self, now: float):
-        """Pick a random target emotion (not neutral, not same as current)."""
+        """Pick a random target from L5_TARGETS, different from the current one."""
         # Stop before overshooting: last displayed round == L5_TOTAL_ROUNDS.
         if self._round >= L5_TOTAL_ROUNDS or self.elapsed >= L5_TOTAL_TIME:
             self._game_over = True
             self.state = "done"
             return
 
-        candidates = [e for e in EMO_CLASSES if e not in ("neutral", self._target)]
-        if not candidates:
-            candidates = [e for e in EMO_CLASSES if e != "neutral"]
-        self._target = random.choice(candidates)
+        self._target = random.choice([e for e in L5_TARGETS if e != self._target])
         self._target_ts = now
         self._round += 1
 
     def get_output(self, ts: float) -> dict:
-        now = time.time()
+        now = self._now(ts)
 
         if self.state != "running":
             return {
@@ -67,13 +68,14 @@ class MimicGameLens(BaseLens):
 
         # Get current face probs
         faces = self._history[-1]["faces"] if self._history else []
-        p_target = 0.0
+        p_target, on_top = 0.0, False
         if faces:
             f = max(faces, key=lambda f2: f2["bbox"][2] * f2["bbox"][3])
             p_target = f.get("probs", {}).get(self._target, 0)
+            on_top = f.get("dominant") == self._target
 
         # Check hit (score doubled, capped at L5_MAX_SCORE)
-        if p_target > L5_HIT_THRESHOLD:
+        if on_top and p_target > L5_HIT_THRESHOLD:
             gain = (10 + self._combo * 2) * L5_SCORE_MULTIPLIER
             self._score = min(L5_MAX_SCORE, self._score + gain)
             self._combo += 1

@@ -1,0 +1,21 @@
+total 306311
+drwx------ 4 root root     4096 Dec 10 05:18 .
+drwx------ 3 root root     4096 Dec 10 02:37 ..
+-rw------- 1 root root     1790 Dec 10 04:48 audit_report.json
+-rw------- 1 root root 44793355 Dec 10 05:17 best.pt
+drwx------ 2 root root     4096 Dec 10 05:17 ckpt
+-rw------- 1 root root      129 Dec 10 04:49 crop_manifest.json
+-rw------- 1 root root    30822 Dec 10 05:17 history.json
+drwx------ 2 root root     4096 Dec 10 05:18 logs
+-rw------- 1 root root 44800843 Dec 10 05:17 personalized_user1.pt
+-rw------- 1 root root     1757 Dec 10 05:17 personalized_user1_report.json
+-rw------- 1 root root 44800843 Dec 10 05:17 personalized_user2.pt
+-rw------- 1 root root     1743 Dec 10 05:17 personalized_user2_report.json
+-rw------- 1 root root 44800843 Dec 10 05:17 personalized_user3.pt
+-rw------- 1 root root     1728 Dec 10 05:17 personalized_user3_report.json
+-rw------- 1 root root 44800843 Dec 10 05:18 personalized_user4.pt
+-rw------- 1 root root     1739 Dec 10 05:18 personalized_user4_report.json
+-rw------- 1 root root 44800843 Dec 10 05:18 personalized_user5.pt
+-rw------- 1 root root     1753 Dec 10 05:18 personalized_user5_report.json
+-rw------- 1 root root 44800843 Dec 10 05:18 personalized_user6.pt
+-rw------- 1 root root     1759 Dec 10 05:18 personalized_user6_report.json

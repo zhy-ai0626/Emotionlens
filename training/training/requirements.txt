@@ -1,0 +1,7 @@
+torch>=2.0
+torchvision>=0.15
+pandas>=2.0
+pillow>=10.0
+tqdm>=4.65
+facenet-pytorch>=2.5
+datasets>=2.18

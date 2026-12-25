@@ -1,0 +1,6 @@
+device: cuda
+found 1203 JPGs under /content/raw
+
+✓ done: 1193 face crops  |  10 center-crop fallbacks  |  0 skipped (already exist)  |  0 errors
+output: /content/raw_face
+⚠ 10 images had no detected face and were center-cropped

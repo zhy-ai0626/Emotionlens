@@ -1,22 +1,19 @@
 """L3 · Audience Reactions — real-time timeline chart + pie chart (multi-face)."""
 import time
 from backend.lenses import BaseLens
-from backend.config import EMOTION_VA, EMO_CLASSES, L3_DEBOUNCE_K
+from backend.config import EMO_CLASSES, L3_DEBOUNCE_K
 
 
 class AudienceReactionsLens(BaseLens):
+    history_window = 5.0   # only the latest frame is read
     id = "m3"
     title = "Audience Reactions"
 
     def __init__(self):
         super().__init__()
-        self._timeline = []        # [{t, probs:{7}, counts:{7}, dominant}]
+        self._timeline = []        # [{t, probs:{7}, dominant}]
         self._markers = []         # [{t, emotion}]
         self._cumulative = {e: 0.0 for e in EMO_CLASSES}
-        # Cumulative "occurrences" — each snapshot's dominant adds 1. Same
-        # accounting m6 uses, so both charts share the same y-axis meaning
-        # regardless of whether faces are near (few, large) or far (many, small).
-        self._cum_counts = {e: 0 for e in EMO_CLASSES}
         self._total_samples = 0
         self._last_dominant = None
         self._debounce_counter = 0
@@ -28,7 +25,6 @@ class AudienceReactionsLens(BaseLens):
         self._timeline.clear()
         self._markers.clear()
         self._cumulative = {e: 0.0 for e in EMO_CLASSES}
-        self._cum_counts = {e: 0 for e in EMO_CLASSES}
         self._total_samples = 0
         self._last_dominant = None
         self._debounce_counter = 0
@@ -37,10 +33,10 @@ class AudienceReactionsLens(BaseLens):
         self._last_snapshot_t = 0.0
 
     def _on_start(self):
-        self._start_clock = time.time()
+        self._start_clock = self.start_ts if self._clock_mode == "external" else time.time()
 
     def get_output(self, ts: float) -> dict:
-        now = time.time()
+        now = self._now(ts)
         elapsed = round(now - self._start_clock, 1) if self._start_clock else 0.0
 
         empty_probs = {e: 0.0 for e in EMO_CLASSES}
@@ -88,16 +84,15 @@ class AudienceReactionsLens(BaseLens):
         # ── Timeline snapshot (throttled to ~2 per second) ──
         if now - self._last_snapshot_t >= 0.5:
             self._last_snapshot_t = now
-            self._cum_counts[dominant] += 1
             self._timeline.append({
                 "t": elapsed,
                 "probs": dict(mean_probs),
-                "counts": dict(self._cum_counts),
                 "dominant": dominant,
             })
             # Keep at most 5 minutes of data
             if len(self._timeline) > 600:
                 self._timeline = self._timeline[-600:]
+                self._markers = [m for m in self._markers if m["t"] >= self._timeline[0]["t"]]
 
         # ── Debounced dominant-switch markers ──
         if dominant != self._last_dominant:

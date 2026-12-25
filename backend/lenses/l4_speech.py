@@ -1,10 +1,8 @@
 """L4 · Speech Coach — timed session with LLM-powered coaching advice (multi-face)."""
-import time
 import asyncio
 from backend.lenses import BaseLens
-from backend.config import (
-    EMOTION_VA, EMO_CLASSES, L4_POS_V_THRESHOLD, rule_based_advice,
-)
+from backend.config import L4_POS_V_THRESHOLD
+from backend.log import log
 
 
 class SpeechCoachLens(BaseLens):
@@ -16,6 +14,7 @@ class SpeechCoachLens(BaseLens):
         self._result = None
         self._timeline = []
         self._finalize_started = False  # latched true once server schedules LLM call
+        self._speaker_id = None         # None = everybody in the picture
 
     def _on_start(self):
         self._result = None
@@ -26,6 +25,18 @@ class SpeechCoachLens(BaseLens):
         self._result = None
         self._timeline.clear()
         self._finalize_started = False
+
+    def follow(self, track_id: int | None):
+        """Whose practice this is: the selection at Start, or a later one made
+        in this lens's own view."""
+        self._speaker_id = track_id
+
+    def pick(self, ts: float, faces: list) -> list:
+        """The faces to record, for add_frame(). A missing speaker gives an
+        empty list, never a bystander."""
+        if self._speaker_id is None:
+            return faces
+        return [f for f in faces if f["track_id"] == self._speaker_id]
 
     def _compute_metrics(self) -> dict:
         """Compute metrics from accumulated history (multi-face aware)."""
@@ -94,11 +105,22 @@ class SpeechCoachLens(BaseLens):
 
         return out
 
+    def claim_finalize(self) -> bool:
+        # The flag stops the per-frame poll from scheduling a second LLM call
+        # before the first one has written _result.
+        if self.state == "generating" and self._result is None and not self._finalize_started:
+            self._finalize_started = True
+            return True
+        return False
+
     async def finalize(self):
         """Called after timer expires: compute metrics, call LLM, cache result."""
-        import asyncio
+        from backend.advice import gen_advice, rule_based_advice
         metrics = self._compute_metrics()
-        from backend.advice import gen_advice
-        advice, source = await asyncio.to_thread(gen_advice, metrics)
+        try:
+            advice, source = await asyncio.to_thread(gen_advice, metrics)
+        except Exception as e:      # gen_advice already falls back; belt and braces
+            log.error("speech coach finalize failed: %s", e)
+            advice, source = rule_based_advice(metrics), "rule"
         self._result = {**metrics, "advice": advice, "advice_source": source}
         self.state = "done"

@@ -1,0 +1,16 @@
+downloading FER+ labels …
+downloading Aaryan333/fer2013_train_publicTest_privateTest …
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+  FER2013Train: 28561 images
+  FER2013Valid: 3579 images
+  FER2013Test: 3574 images
+  FER2013 label vs FER+ majority agreement: 62.9%
+downloading elipaluma/RAF-DB_Kaggle …
+  train: 12271 images, per-class match official: True
+  test: 3068 images, per-class match official: True
+hashing for near-duplicates …
+  removed train copies of val/test images: {'ferplus': 725}
+  ferplus: trivial-stats classifier 0.375 vs majority 0.369
+  rafdb: trivial-stats classifier 0.396 vs majority 0.388
+
+✓ audit report: /content/audit_report.json

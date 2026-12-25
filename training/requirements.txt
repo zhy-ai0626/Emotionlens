@@ -1,0 +1,4 @@
+# Dependencies for capture.py and label_captures.py (data collection).
+# For training / inference, also install training/requirements.txt.
+opencv-python>=4.8
+numpy

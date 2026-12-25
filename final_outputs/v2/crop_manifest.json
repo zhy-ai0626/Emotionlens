@@ -1,0 +1,7 @@
+{
+  "crop_rule": "facenet_margin20_224",
+  "faces": 1193,
+  "center_crop_fallbacks": 10,
+  "skipped_existing": 0,
+  "errors": 0
+}

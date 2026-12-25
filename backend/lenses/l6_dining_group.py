@@ -9,7 +9,6 @@ Semantics:
     to the timeline (Q10). Cumulative counters accumulate across buckets and
     drive both the running pie chart and the final verdict.
 """
-import time
 import numpy as np
 from backend.lenses import BaseLens
 from backend.config import (
@@ -65,16 +64,16 @@ class DiningGroupLens(BaseLens):
         # at the finest granularity we support.
         return 1.0
 
-    def handle_control(self, action: str, duration: int | None = None):
+    def handle_control(self, action: str, duration: int | None = None, ts: float | None = None):
         # Stop = finalize session with a verdict (not wipe back to idle).
         # User picks the session length manually now.
         if action == "stop" and self.state == "running":
-            elapsed_now = time.time() - self.start_ts
-            self._close_current_bucket(elapsed_now)
+            self.end_ts = self._now(ts)
+            self._close_current_bucket(self.end_ts - self.start_ts)
             self._result = self._make_result()
             self.state = "done"
             return
-        super().handle_control(action, duration)
+        super().handle_control(action, duration, ts=ts)
 
     def _close_current_bucket(self, close_elapsed: float):
         # Accumulate this bucket into the cumulative counters.
@@ -107,7 +106,7 @@ class DiningGroupLens(BaseLens):
     def add_frame(self, ts: float, faces: list):
         if self.state != "running":
             return
-        elapsed = time.time() - self.start_ts
+        elapsed = self._now(ts) - self.start_ts
         bs = self._bucket_size()
         # Close every bucket whose window has fully passed
         while elapsed - self._bucket_start_t >= bs:

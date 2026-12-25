@@ -4,7 +4,9 @@ websockets
 opencv-python
 torch
 torchvision
+timm
 numpy<2
 Pillow
 httpx
-facenet-pytorch
+# MTCNN, only for the old v1/v2 comparison models. 2.6.0 requires torch<2.3.
+facenet-pytorch==2.5.3

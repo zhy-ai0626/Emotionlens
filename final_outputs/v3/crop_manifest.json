@@ -1,0 +1,9 @@
+{
+  "crop_rule": "yunet_align5_224",
+  "detector": "yunet",
+  "img_size": 224,
+  "faces": 1200,
+  "center_crop_fallbacks": 3,
+  "skipped_existing": 0,
+  "errors": 0
+}

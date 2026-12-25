@@ -1,0 +1,6 @@
+# Development / testing only (runtime deps: requirements.txt)
+-r requirements.txt
+pytest>=8
+pyflakes>=3
+pandas>=2          # the tests import training/ modules
+scipy              # scripts/compare_public_models.py

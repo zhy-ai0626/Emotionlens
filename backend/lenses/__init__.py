@@ -1,9 +1,11 @@
 """EmotionLens · Lens base class.
 
 Each lens = one "application" consuming the shared emotion stream.
-To add a new application: subclass BaseLens, implement get_output(), register in LENS_REGISTRY.
+To add a new application: subclass BaseLens, implement get_output(), register
+it in server.LENS_CLASSES and add its title/icon to config.LENS_DEFS.
 """
 import time
+from collections import deque
 
 
 class BaseLens:
@@ -11,20 +13,40 @@ class BaseLens:
 
     id: str = ""
     title: str = ""
+    # Seconds of frame history to keep. Lenses that only look at the last
+    # frame or two override this with a small value, which also keeps their
+    # per-frame scans short.
+    history_window: float = 600.0
 
     def __init__(self):
         self.state = "idle"        # idle | running | done | generating
         self.duration = 0          # selected duration in seconds
-        self.start_ts = 0.0        # absolute time when "running" began (time.time())
-        self._history = []         # [{ts, faces}]
+        self.start_ts = 0.0        # absolute time when "running" began
+        self.end_ts = None         # … and when the session ended (stops `elapsed`)
+        self._clock_mode = "wall"  # "wall" | "external" (for deterministic replay)
+        self._last_ts = 0.0
+        self._history = deque()    # [{ts, faces}], oldest on the left
+
+    def _now(self, ts: float | None = None) -> float:
+        if self._clock_mode == "external" and ts is not None:
+            self._last_ts = float(ts)
+            return self._last_ts
+        return time.time()
 
     # ── Control protocol ──────────────────────────────────────
 
-    def handle_control(self, action: str, duration: int | None = None):
+    def handle_control(self, action: str, duration: int | None = None, ts: float | None = None):
         """Handle start/stop/reset control messages from frontend."""
         if action == "start":
             self.state = "running"
-            self.start_ts = time.time()
+            self.end_ts = None
+            if ts is not None:
+                self._clock_mode = "external"
+                self.start_ts = float(ts)
+                self._last_ts = float(ts)
+            else:
+                self._clock_mode = "wall"
+                self.start_ts = time.time()
             if duration is not None:
                 self.duration = duration
             self._history.clear()
@@ -36,6 +58,9 @@ class BaseLens:
             self.state = "idle"
             self.duration = 0
             self.start_ts = 0.0
+            self.end_ts = None
+            self._clock_mode = "wall"
+            self._last_ts = 0.0
             self._history.clear()
             self._on_reset()
 
@@ -47,9 +72,23 @@ class BaseLens:
 
     def add_frame(self, ts: float, faces: list):
         """Store a frame for this lens's private buffer."""
+        if self._clock_mode == "external":
+            self._last_ts = float(ts)
         self._history.append({"ts": ts, "faces": faces})
-        # Cleanup old entries (> 600s)
-        self._history = [h for h in self._history if ts - h["ts"] < 600]
+        # Drop expired entries from the left: amortised O(1) per frame
+        # (was a full list rebuild every frame).
+        while self._history and ts - self._history[0]["ts"] >= self.history_window:
+            self._history.popleft()
+
+    # ── Async finalisation (override if the lens needs slow work) ──
+
+    def claim_finalize(self) -> bool:
+        """Return True exactly once when the lens needs finalize() to run.
+        server.py polls this after every frame and schedules finalize()."""
+        return False
+
+    async def finalize(self):
+        """Slow end-of-session work (e.g. an LLM call). Must not raise."""
 
     # ── Output (override in subclasses) ────────────────────────
 
@@ -74,12 +113,18 @@ class BaseLens:
             return "neutral"
         return max(probs, key=probs.get)
 
+    def _clock(self) -> float:
+        """Now, or the end of the session once it is over."""
+        if self.end_ts is not None:
+            return self.end_ts
+        return self._last_ts if self._clock_mode == "external" else time.time()
+
     @property
     def elapsed(self) -> float:
         """Seconds elapsed since start (0 if idle)."""
         if self.state not in ("running", "done", "generating"):
             return 0.0
-        return time.time() - self.start_ts
+        return max(0.0, self._clock() - self.start_ts)
 
     @property
     def remaining(self) -> float:

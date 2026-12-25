@@ -1,0 +1,46 @@
+device: cuda
+loaded /content/drive/MyDrive/emotionlens_train/results/ckpt/best.pt: epoch=26  val_acc(saved)=0.804  img_size=224  face_dir=raw_face
+
+target=user2  n=106
+  class dist: {'disgust': 18, 'sadness': 16, 'surprise': 16, 'happiness': 15, 'neutral': 15, 'fear': 14, 'anger': 12}
+  ft_train  n=63  ({'disgust': np.int64(15), 'surprise': np.int64(13), 'happiness': np.int64(12), 'neutral': np.int64(9), 'anger': np.int64(9), 'sadness': np.int64(3), 'fear': np.int64(2)})
+  ft_eval   n=43  ({'sadness': np.int64(13), 'fear': np.int64(12), 'neutral': np.int64(6), 'disgust': np.int64(3), 'anger': np.int64(3), 'happiness': np.int64(3), 'surprise': np.int64(3)})
+
+=== Generic (best.pt) on ft_eval ===
+  acc=1.000  loss=0.255  n=43
+generic ft_eval (rows=true, cols=pred):
+          neutr  happi  surpr  sadne  anger  disgu   fear
+ neutral      6      0      0      0      0      0      0
+happines      0      3      0      0      0      0      0
+surprise      0      0      3      0      0      0      0
+ sadness      0      0      0     13      0      0      0
+   anger      0      0      0      0      3      0      0
+ disgust      0      0      0      0      0      3      0
+    fear      0      0      0      0      0      0     12
+
+frozen up to layer3.  trainable params = 8,397,319 / 11,180,103 (75.1%)
+  ft epoch 1/5  loss=0.153  acc=1.000
+  ft epoch 2/5  loss=0.055  acc=1.000
+  ft epoch 3/5  loss=0.057  acc=0.968
+  ft epoch 4/5  loss=0.027  acc=0.984
+  ft epoch 5/5  loss=0.025  acc=1.000
+
+=== Personalized on ft_eval ===
+  acc=0.977  loss=0.129  n=43
+personalized ft_eval (rows=true, cols=pred):
+          neutr  happi  surpr  sadne  anger  disgu   fear
+ neutral      6      0      0      0      0      0      0
+happines      0      3      0      0      0      0      0
+surprise      0      0      3      0      0      0      0
+ sadness      0      0      0     13      0      0      0
+   anger      0      0      0      0      3      0      0
+ disgust      0      0      0      0      0      3      0
+    fear      0      0      0      0      0      1     11
+
+=== Generic vs Personalized on ft_eval ===
+  generic       acc = 1.000
+  personalized  acc = 0.977
+  delta             = -0.023
+
+saved: /content/training/checkpoints/ft_user2/personalized.pt
+saved: /content/training/checkpoints/ft_user2/personalized_report.json
