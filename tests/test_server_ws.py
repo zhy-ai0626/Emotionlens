@@ -299,3 +299,139 @@ def test_model_locked_even_when_recording_view_is_hidden():
         assert ws.receive_json()["type"] == "snapshot"
         ws.send_json({"type": "set_model", "key": "user1"})
         assert ws.receive_json()["type"] == "model_changed"
+
+
+# ── Recordings and what the user does meanwhile ───────────────────
+def _face(track_id, emotion, x=100):
+    return {"track_id": track_id, "bbox": [x, 100, 120, 120], "conf": 1.0, "uncertain": False,
+            "dominant": emotion, "probs": {e: float(e == emotion) for e in EMO_CLASSES}}
+
+
+@pytest.fixture
+def scene(monkeypatch):
+    """Replaces the camera scene: assign scene.faces."""
+    class Scene:
+        faces = []
+    monkeypatch.setattr(engine, "process_frame", lambda *a, **k: list(Scene.faces))
+    return Scene
+
+
+def _result(ws):
+    ws.send_bytes(_frame_msg(_jpeg()))
+    msg = ws.receive_json()
+    assert msg["type"] == "result"
+    return msg["mode_output"]
+
+
+def _start_one_person(ws, track_id=1):
+    ws.send_json({"type": "set_mode", "mode": "m1"})
+    ws.send_json({"type": "set_focus", "track_id": track_id})
+    ws.send_json({"type": "control", "mode": "m1", "action": "start"})
+
+
+def test_one_person_recording_keeps_its_person(scene):
+    """Neither a click in another view nor a cleared selection changes who is recorded."""
+    scene.faces = [_face(1, "happiness"), _face(2, "fear", x=400)]
+    with client.websocket_connect("/ws") as ws:
+        _start_one_person(ws)
+        assert _result(ws)["track_id"] == 1
+        ws.send_json({"type": "set_mode", "mode": "m3"})
+        ws.send_json({"type": "set_focus", "track_id": 2})
+        _result(ws)
+        ws.send_json({"type": "set_mode", "mode": "m1"})
+        for focus in (2, None):                         # also in this view, while not paused
+            ws.send_json({"type": "set_focus", "track_id": focus})
+            out = _result(ws)
+            assert out["track_id"] == 1 and not out["paused"]
+            assert out["live_distribution"]["happiness"] == 1.0
+
+
+def test_paused_recording_continues_with_the_clicked_face(scene):
+    scene.faces = [_face(1, "happiness")]
+    with client.websocket_connect("/ws") as ws:
+        _start_one_person(ws)
+        assert _result(ws)["n_samples"] == 1
+        scene.faces = [_face(7, "happiness", x=400)]
+        assert _result(ws)["paused"]
+        ws.send_json({"type": "set_mode", "mode": "m3"})     # a click elsewhere is not meant for it
+        ws.send_json({"type": "set_focus", "track_id": 7})
+        ws.send_json({"type": "set_mode", "mode": "m1"})
+        assert _result(ws)["paused"]
+        ws.send_json({"type": "set_focus", "track_id": 7})
+        out = _result(ws)
+        assert not out["paused"] and out["track_id"] == 7 and out["n_samples"] == 2
+
+
+@pytest.mark.parametrize("mode", ["m1", "m6"])
+def test_recording_goes_on_while_another_view_is_open(scene, mode):
+    scene.faces = [_face(1, "happiness")]
+    with client.websocket_connect("/ws") as ws:
+        _start_one_person(ws)
+        ws.send_json({"type": "set_mode", "mode": mode})
+        ws.send_json({"type": "control", "mode": mode, "action": "start"})
+        for other in ("m3", "m0", "m7", "m2"):
+            ws.send_json({"type": "set_mode", "mode": other})
+            for _ in range(4):
+                _result(ws)
+        ws.send_json({"type": "set_mode", "mode": mode})
+        _result(ws)
+        ws.send_json({"type": "control", "mode": mode, "action": "stop"})
+        out = _result(ws)
+        assert out["state"] == "done"
+        if mode == "m1":
+            assert out["result"]["n_samples"] == 17
+        else:
+            assert out["result"]["unique_people"] == 1
+
+
+def test_speech_practice_finishes_while_another_view_is_open(scene, monkeypatch):
+    monkeypatch.setattr("backend.advice.gen_advice", lambda metrics: (["ok"], "rule"))
+    scene.faces = [_face(1, "happiness")]
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"type": "set_mode", "mode": "m4"})
+        ws.send_json({"type": "control", "mode": "m4", "action": "start", "duration": 0.3})
+        ws.send_json({"type": "set_mode", "mode": "m3"})
+        deadline = time.time() + 0.6
+        while time.time() < deadline:
+            _result(ws)
+        ws.send_json({"type": "set_mode", "mode": "m4"})
+        out = _result(ws)
+        assert out["state"] == "done" and len(out["result"]["timeline"]) >= 3
+
+
+@pytest.mark.parametrize("speaker", [1, None])              # None = everybody
+def test_speech_practice_keeps_its_speaker_behind_another_view(scene, monkeypatch, speaker):
+    monkeypatch.setattr("backend.advice.gen_advice", lambda metrics: (["ok"], "rule"))
+    big = {**_face(1, "happiness"), "bbox": [100, 100, 200, 200]}
+    scene.faces = [big, _face(2, "fear", x=400)]
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"type": "set_mode", "mode": "m4"})
+        ws.send_json({"type": "set_focus", "track_id": speaker})
+        ws.send_json({"type": "control", "mode": "m4", "action": "start", "duration": 0.4})
+        ws.send_json({"type": "set_mode", "mode": "m3"})
+        ws.send_json({"type": "set_focus", "track_id": 2})
+        deadline = time.time() + 0.7
+        while time.time() < deadline:
+            _result(ws)
+        ws.send_json({"type": "set_mode", "mode": "m4"})
+        out = _result(ws)
+        assert out["state"] == "done" and out["result"]["anxiety"] == 0
+
+
+def test_page_is_told_which_recordings_are_running(scene):
+    """It warns about them when the connection drops, whatever view is open."""
+    scene.faces = [_face(1, "happiness")]
+
+    def recording(ws):
+        ws.send_bytes(_frame_msg(_jpeg()))
+        return ws.receive_json()["recording"]
+
+    with client.websocket_connect("/ws") as ws:
+        assert recording(ws) == []
+        _start_one_person(ws)
+        ws.send_json({"type": "set_mode", "mode": "m3"})
+        assert recording(ws) == ["m1"]
+        ws.send_json({"type": "camera_off"})
+        while (msg := ws.receive_json())["type"] != "snapshot":
+            pass
+        assert msg["recording"] == []

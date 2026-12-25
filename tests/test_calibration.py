@@ -119,7 +119,7 @@ def test_baseline_survives_a_short_detection_gap_but_not_a_long_one():
     old = sc.run([(BIG, SAD_REST)], NEUTRAL_CALIB_SECONDS + 0.5)[BIG]["track_id"]
     sc.run([], (TRACK_MAX_MISS + 3) / FPS)                    # track dropped
     back = sc.run([(BIG, SAD_REST)], 0.5)[BIG]
-    assert back["track_id"] != old and back["dominant"] == "neutral"
+    assert back["track_id"] == old and back["dominant"] == "neutral"
     sc.run([], NEUTRAL_CALIB_REJOIN_S + 2)
     assert sc.status == ("idle", "left")
     assert sc.run([(BIG, SAD_REST)], 0.5)[BIG]["dominant"] == "sadness"

@@ -1,11 +1,11 @@
 """L1 · Dining Single — single-person timeline + verdict.
 
-Focus is chosen at Start time (frontend auto-picks largest bbox if user
-hasn't clicked a face). During a running session the lens receives only
-frames matching the focused track_id (filtered by server.py). When that
-track disappears the lens pauses its timer; if it stays lost past
-_FOCUS_LOST_TIMEOUT the session auto-completes with whatever samples were
-accumulated.
+The person is chosen at Start (the frontend picks the largest face if the user
+hasn't clicked one) and belongs to the recording from then on: follow() sets
+who it is, pick() finds them in each frame, and what is selected elsewhere in
+the app does not matter. When they disappear the timer pauses. They are taken
+back when a new face first appears where they were last seen, or when the user
+clicks a face; after L1_LOST_TIMEOUT the session ends with the samples it has.
 
 The output shape is documented at the bottom of get_output.
 """
@@ -13,15 +13,15 @@ import time
 from backend.lenses import BaseLens
 from backend.config import (
     EMO_CLASSES,
-    L1_MIN_FACES, L1_VERDICT_HI, L1_VERDICT_MD, L1_VERDICT_LO,
+    L1_LOST_TIMEOUT, L1_MIN_FACES, L1_VERDICT_HI, L1_VERDICT_MD, L1_VERDICT_LO,
+    TRACK_IOU_THRESH,
 )
+from backend.tracker import iou
 
 
 class CafeteriaMoodLens(BaseLens):
     id = "m1"
     title = "Dining Single"
-
-    _FOCUS_LOST_TIMEOUT = 10.0  # seconds — after this the session force-ends
 
     def __init__(self):
         super().__init__()
@@ -35,6 +35,7 @@ class CafeteriaMoodLens(BaseLens):
         self._neg_cnt = 0
         self._last_snapshot_t = -1.0
         self._focus_lost_since = None             # None or absolute ts
+        self.follow(None)
         self._pause_accum = 0.0                   # total paused seconds
         self._result = None
         self._current_probs = None
@@ -51,6 +52,7 @@ class CafeteriaMoodLens(BaseLens):
         self._pos_cnt = self._neu_cnt = self._neg_cnt = 0
         self._last_snapshot_t = -1.0
         self._focus_lost_since = None
+        self.follow(None)
         self._pause_accum = 0.0
         self._result = None
         self._current_probs = None
@@ -72,6 +74,7 @@ class CafeteriaMoodLens(BaseLens):
         # User picks the session length; the timer no longer auto-ends.
         if action == "stop" and self.state == "running":
             self._result = self._make_result()
+            self.end_ts = self._now(ts)
             self.state = "done"
             return
         super().handle_control(action, duration, ts=ts)
@@ -84,13 +87,49 @@ class CafeteriaMoodLens(BaseLens):
     def elapsed(self) -> float:
         if self.state not in ("running", "done"):
             return 0.0
-        now = self._last_ts if self._clock_mode == "external" else time.time()
+        now = self._clock()
         base = now - self.start_ts - self._pause_accum
         if self._focus_lost_since is not None:
             base -= (now - self._focus_lost_since)
         return max(0.0, base)
 
-    # ── Frame ingest (server has already filtered to focus track) ──
+    # ── The recorded person ───────────────────────────────────
+    @property
+    def paused(self) -> bool:
+        return self.state == "running" and self._focus_lost_since is not None
+
+    def follow(self, track_id: int | None):
+        """Record this person from now on."""
+        self._person_ids = [] if track_id is None else [track_id]   # oldest first
+        self._person_box = None                   # last position; None = not seen yet
+        self._others = set()                      # track IDs that are somebody else
+
+    def pick(self, ts: float, faces: list) -> list:
+        """The recorded person's face as a list of 0 or 1, for add_frame()."""
+        if self.state != "running" or not self._person_ids:
+            return []
+        by_id = {f["track_id"]: f for f in faces}
+        # The tracker's own ID wins over one taken by position below.
+        tid = next((i for i in self._person_ids if i in by_id), None)
+        if tid is not None:
+            del self._person_ids[self._person_ids.index(tid) + 1:]
+        elif self._person_box is not None:
+            # Longer gone than the tracker remembers. Same rule as there, but
+            # only for a face that first shows up in that place: one that was
+            # seen beside the person or elsewhere since is somebody else.
+            overlap, candidate = max(
+                ((iou(self._person_box, f["bbox"]), i) for i, f in by_id.items()
+                 if i not in self._others), default=(0.0, None))
+            if overlap > TRACK_IOU_THRESH:
+                tid = candidate
+                self._person_ids.append(tid)
+        self._others.update(i for i in by_id if i != tid)
+        if tid is None:
+            return []
+        self._person_box = by_id[tid]["bbox"]
+        return [by_id[tid]]
+
+    # ── Frame ingest (pick() has already chosen the face) ─────
     def add_frame(self, ts: float, faces: list):
         if self.state != "running":
             return
@@ -107,7 +146,7 @@ class CafeteriaMoodLens(BaseLens):
             self._pause_accum += now - self._focus_lost_since
             self._focus_lost_since = None
 
-        f = faces[0]                               # server filter → 1 face max
+        f = faces[0]                               # pick() → 1 face max
         probs = f.get("probs", {}) or {}
         self._current_probs = probs
         self._current_dominant = f.get("dominant", "neutral")
@@ -184,7 +223,8 @@ class CafeteriaMoodLens(BaseLens):
         now = self._now(ts)
         if self.state == "running" and self._focus_lost_since is not None:
             lost_dur = now - self._focus_lost_since
-            if lost_dur > self._FOCUS_LOST_TIMEOUT:
+            if lost_dur > L1_LOST_TIMEOUT:
+                self.end_ts = now
                 self.state = "done"
                 self._result = self._make_result()
 
@@ -201,7 +241,7 @@ class CafeteriaMoodLens(BaseLens):
         total_p = sum(self._cum_probs.values()) or 1.0
         live_dist = {e: round(v / total_p, 4) for e, v in self._cum_probs.items()}
 
-        paused = self._focus_lost_since is not None and self.state == "running"
+        paused = self.paused
         pause_sec = round(now - self._focus_lost_since, 1) if paused else 0.0
 
         out = {
@@ -218,7 +258,8 @@ class CafeteriaMoodLens(BaseLens):
             "live_distribution": live_dist,
             "paused": paused,
             "pause_seconds": pause_sec,
-            "focus_timeout": self._FOCUS_LOST_TIMEOUT,
+            "focus_timeout": L1_LOST_TIMEOUT,
+            "track_id": self._person_ids[-1] if self._person_ids else None,
         }
         if self.state == "done":
             out["result"] = self._result

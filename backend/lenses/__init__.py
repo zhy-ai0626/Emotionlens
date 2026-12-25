@@ -22,6 +22,7 @@ class BaseLens:
         self.state = "idle"        # idle | running | done | generating
         self.duration = 0          # selected duration in seconds
         self.start_ts = 0.0        # absolute time when "running" began
+        self.end_ts = None         # … and when the session ended (stops `elapsed`)
         self._clock_mode = "wall"  # "wall" | "external" (for deterministic replay)
         self._last_ts = 0.0
         self._history = deque()    # [{ts, faces}], oldest on the left
@@ -38,6 +39,7 @@ class BaseLens:
         """Handle start/stop/reset control messages from frontend."""
         if action == "start":
             self.state = "running"
+            self.end_ts = None
             if ts is not None:
                 self._clock_mode = "external"
                 self.start_ts = float(ts)
@@ -56,6 +58,7 @@ class BaseLens:
             self.state = "idle"
             self.duration = 0
             self.start_ts = 0.0
+            self.end_ts = None
             self._clock_mode = "wall"
             self._last_ts = 0.0
             self._history.clear()
@@ -110,13 +113,18 @@ class BaseLens:
             return "neutral"
         return max(probs, key=probs.get)
 
+    def _clock(self) -> float:
+        """Now, or the end of the session once it is over."""
+        if self.end_ts is not None:
+            return self.end_ts
+        return self._last_ts if self._clock_mode == "external" else time.time()
+
     @property
     def elapsed(self) -> float:
         """Seconds elapsed since start (0 if idle)."""
         if self.state not in ("running", "done", "generating"):
             return 0.0
-        now = self._last_ts if self._clock_mode == "external" else time.time()
-        return max(0.0, now - self.start_ts)
+        return max(0.0, self._clock() - self.start_ts)
 
     @property
     def remaining(self) -> float:

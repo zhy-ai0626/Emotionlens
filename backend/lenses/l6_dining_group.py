@@ -68,8 +68,8 @@ class DiningGroupLens(BaseLens):
         # Stop = finalize session with a verdict (not wipe back to idle).
         # User picks the session length manually now.
         if action == "stop" and self.state == "running":
-            elapsed_now = self._now(ts) - self.start_ts
-            self._close_current_bucket(elapsed_now)
+            self.end_ts = self._now(ts)
+            self._close_current_bucket(self.end_ts - self.start_ts)
             self._result = self._make_result()
             self.state = "done"
             return

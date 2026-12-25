@@ -92,6 +92,8 @@ SOFTMAX_TEMPERATURE = 1.5
 EMA_GAMMA        = 0.6   # weight of the newest frame in the EMA (box + probs)
 TRACK_MIN_HITS   = 3     # consecutive matches before a track is shown
 TRACK_MAX_MISS   = 8     # frames a track survives without a match
+TRACK_REJOIN_S   = 3.0   # … and seconds in which a face reappearing in the same
+                         # place gets its old ID back (looked away, hand in front)
 TRACK_IOU_THRESH = 0.25  # min IoU to match a detection to a track
 
 # ═══════════════════════════════════════════════════════════════
@@ -200,6 +202,7 @@ LENS_DEFS = {
 # 3. L1 · Cafeteria Mood
 # ═══════════════════════════════════════════════════════════════
 L1_MIN_FACES = 1          # minimum faces to consider session valid
+L1_LOST_TIMEOUT = 10.0    # seconds a paused recording waits for its person
 
 # Verdict thresholds (English)
 # The score is the average valence on a 0-100 scale: a sure neutral face is 50.

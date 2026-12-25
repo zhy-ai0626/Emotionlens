@@ -33,6 +33,7 @@ import { setText, setHidden, warnLimited } from './js/dom.js';
 import { LENSES, VIEWS, DEFAULT_VIEW, viewOfMode } from './js/lenses/index.js';
 
 const $ = (id) => document.getElementById(id);
+const LOST_NOTICE_MS = 8000;   // a discarded recording deserves more than a glance
 const STALE_RESULT_MS = 2500;  // connected but no results (backend stuck) → drop old faces
 
 /* ═══════════════ State ═══════════════ */
@@ -43,6 +44,7 @@ const state = {
   frameW: 0,
   frameH: 0,
   output: {},          // latest mode_output of the current mode (deltas expanded)
+  recording: [],       // lenses with a running recording, also behind other views
   connected: false,
   results: 0,          // result messages received (for the fps readout)
   lastResultAt: 0,
@@ -62,6 +64,7 @@ let sidebar = null;
 let picker = null;
 let calibration = null;
 let errorTimer;
+let showsModelError = false;
 let lensView = null;   // the mounted lens panel
 
 /* What lens panels may use (see the contract in js/lenses/shared.js). */
@@ -308,10 +311,14 @@ function onOpen() {
 
 function onClose() {
   state.connected = false;
+  // Running sessions live in that connection, also those behind another view.
+  const lost = state.recording.length > 0 || !!lensView?.isBusy?.(state.output);
+  state.recording = [];
   state.output = {};
   focus.forget();
   state.faces = [];              // don't leave frozen reticles over the live video
   setConnection(false, 'Reconnecting…');
+  if (lost) showNotice('Connection lost. The current session was discarded.', LOST_NOTICE_MS);
   calibration.update();          // the baseline lived in that connection
   scheduleRender();
 }
@@ -322,12 +329,13 @@ function onMessage(msg) {
     case 'snapshot':
       if (msg.mode === state.mode) {
         state.output = deltas.expand(msg.mode, msg.mode_output);
+        state.recording = msg.recording || [];
         scheduleRender();
       }
       break;
     case 'neutral_calib': calibration.update(msg); break;
     case 'model_changed':
-      setText($('model-error'), '');
+      if (showsModelError) setText($('model-error'), '');   // not the lost-connection notice
       if (picker.handleChanged(msg)) {
         state.faces = [];
         focus.forget();          // new model = new tracker = new track IDs
@@ -336,9 +344,8 @@ function onMessage(msg) {
       break;
     case 'model_error':
       picker.handleError(msg);
-      setText($('model-error'), msg.error || 'Could not switch models.');
-      clearTimeout(errorTimer);
-      errorTimer = setTimeout(() => setText($('model-error'), ''), 4200);
+      showNotice(msg.error || 'Could not switch models.');
+      showsModelError = true;
       break;
     default: break;              // 'dropped' acks are handled inside Transport
   }
@@ -348,6 +355,7 @@ function onResult(msg) {
   state.results++;
   state.lastResultAt = performance.now();
   state.faces = Array.isArray(msg.faces) ? msg.faces : [];
+  state.recording = msg.recording || [];
   if (msg.frame_width > 0) state.frameW = msg.frame_width;
   if (msg.frame_height > 0) state.frameH = msg.frame_height;
   // Ignore mode payloads of an older mode that arrive after a switch.
@@ -359,6 +367,14 @@ function onResult(msg) {
     warnLimited(`sync:${state.mode}`, `Lens ${state.mode} sync failed:`, err);
   }
   scheduleRender();
+}
+
+/** Short message below the toolbar; goes away by itself. */
+function showNotice(text, ms = 4200) {
+  showsModelError = false;
+  setText($('model-error'), text);
+  clearTimeout(errorTimer);
+  errorTimer = setTimeout(() => setText($('model-error'), ''), ms);
 }
 
 /* ═══════════════ Status + performance ═══════════════ */
@@ -490,7 +506,9 @@ function sendFrame() {
 
 /* ═══════════════ Overlay clicks ═══════════════ */
 function onOverlayClick(e) {
-  if (state.mode === 'm1' && lensView.isBusy(state.output)) return;
+  // One person: the recorded person is fixed, but a paused recording can be
+  // continued by clicking a face.
+  if (state.mode === 'm1' && lensView.isBusy(state.output) && !state.output.paused) return;
   const face = overlay.hitTest(e.clientX, e.clientY, state.faces, state.frameW, state.frameH);
   if (face) focus.select(face);
   else if (focus.active) focus.clear();     // empty space → back to the group

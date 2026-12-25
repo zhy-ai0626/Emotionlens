@@ -14,6 +14,7 @@ class SpeechCoachLens(BaseLens):
         self._result = None
         self._timeline = []
         self._finalize_started = False  # latched true once server schedules LLM call
+        self._speaker_id = None         # None = everybody in the picture
 
     def _on_start(self):
         self._result = None
@@ -24,6 +25,18 @@ class SpeechCoachLens(BaseLens):
         self._result = None
         self._timeline.clear()
         self._finalize_started = False
+
+    def follow(self, track_id: int | None):
+        """Whose practice this is: the selection at Start, or a later one made
+        in this lens's own view."""
+        self._speaker_id = track_id
+
+    def pick(self, ts: float, faces: list) -> list:
+        """The faces to record, for add_frame(). A missing speaker gives an
+        empty list, never a bystander."""
+        if self._speaker_id is None:
+            return faces
+        return [f for f in faces if f["track_id"] == self._speaker_id]
 
     def _compute_metrics(self) -> dict:
         """Compute metrics from accumulated history (multi-face aware)."""

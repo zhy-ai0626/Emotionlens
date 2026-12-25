@@ -11,7 +11,8 @@ from backend.lenses.l4_speech import SpeechCoachLens
 from backend.lenses.l5_mimic import MimicGameLens
 from backend.lenses.l6_dining_group import DiningGroupLens
 from backend.lenses.l7_compare import FOCUS_GRACE_S, ModelCompareLens
-from conftest import make_face, one_hot
+from backend.tracker import FaceTracker
+from conftest import make_face, one_hot, vec
 
 T0 = 1_000_000.0      # realistic server timestamps (cooldowns compare against 0)
 
@@ -223,3 +224,105 @@ def test_compare_switches_people_without_showing_the_previous_result():
     assert lens.due(T0, faces, 1) is faces[0]
     lens.set_results(T0, 1, {"best": {"dominant": "neutral"}})
     assert lens.due(T0 + 0.1, faces, 2) is faces[1]
+
+
+# ── Session record: people who look away for a moment ─────────────
+SEAT, OTHER_SEAT = (100, 100, 120, 120), (400, 100, 120, 120)
+
+
+def _session(lens, scene, seconds, fps=20):
+    """Run a recording through the real tracker. scene(t) → {box: emotion}."""
+    tracker, out = FaceTracker(), None
+    lens.handle_control("start", ts=T0)
+    if lens.id == "m1":
+        lens.follow(1)
+    for i in range(round(seconds * fps)):
+        ts = T0 + i / fps
+        people = scene(i / fps)
+        tracks = tracker.update(list(people), [vec(e) for e in people.values()], now=ts)
+        faces = [make_face(tid, {e: float(p) for e, p in zip(EMO_CLASSES, probs)}, bbox=box)
+                 for tid, box, probs in tracks]
+        lens.add_frame(ts, lens.pick(ts, faces) if lens.id == "m1" else faces)
+        out = lens.get_output(ts)
+    return out
+
+
+def test_one_person_session_survives_a_short_look_away():
+    out = _session(CafeteriaMoodLens(), lambda t: {} if 2 <= t < 2.6 else {SEAT: "neutral"}, 20)
+    assert out["state"] == "running" and not out["paused"]
+    assert out["n_samples"] > 300 and out["elapsed"] > 18
+
+
+def test_one_person_session_resumes_within_the_shown_countdown():
+    out = _session(CafeteriaMoodLens(), lambda t: {} if 2 <= t < 9 else {SEAT: "neutral"}, 20)
+    assert out["state"] == "running" and not out["paused"]
+    assert 12 < out["elapsed"] < 14                     # the 7 s away do not count
+
+
+def test_one_person_session_never_continues_with_somebody_else():
+    def scene(t):
+        return {**({SEAT: "happiness"} if t < 3 else {}), OTHER_SEAT: "anger"}
+    out = _session(CafeteriaMoodLens(), scene, 20)
+    assert out["state"] == "done" and out["track_id"] == 1
+    assert out["result"]["distribution"]["happiness"] > 0.85     # nothing from the other one
+
+
+@pytest.mark.parametrize("back_at", [6.8, 10.0])           # tracker still knows them / does not
+def test_one_person_session_ignores_a_passer_by_in_the_empty_seat(back_at):
+    def scene(t):
+        people = {SEAT: "happiness"} if t < 4 or t >= back_at else {}
+        x = round(640 - 300 * (t - 4.7))
+        if t >= 4.7 and x > -130:
+            people[(x, 95, 130, 130)] = "anger"
+        return people
+    lens = CafeteriaMoodLens()
+    out = _session(lens, scene, 20, fps=15)
+    assert out["state"] == "running" and not out["paused"] and out["elapsed"] > 13
+    lens.handle_control("stop", ts=T0 + 20)
+    happy = lens.get_output(T0 + 20)["result"]["distribution"]["happiness"]
+    assert happy == pytest.approx(vec("happiness").max(), abs=1e-3)      # nothing of the other one
+
+
+def test_one_person_session_ignores_a_neighbour_who_takes_the_seat():
+    def scene(t):
+        people = {SEAT: "happiness"} if t < 5 else {}
+        if not 4 <= t < 6:                                  # looks away and comes back
+            people[(max(100, round(400 - 200 * max(0, t - 7))), 100, 120, 120)] = "anger"
+        return people
+    out = _session(CafeteriaMoodLens(), scene, 20, fps=15)
+    assert out["state"] == "done" and out["track_id"] == 1
+    assert out["result"]["distribution"]["happiness"] == pytest.approx(vec("happiness").max(), abs=1e-3)
+
+
+def test_paused_one_person_session_can_be_handed_a_face():
+    lens = CafeteriaMoodLens()
+    lens.handle_control("start", ts=T0)
+    lens.follow(1)
+    lens.add_frame(T0, lens.pick(T0, [make_face(1)]))
+    far = make_face(5, bbox=OTHER_SEAT)
+    lens.add_frame(T0 + 1, lens.pick(T0 + 1, [far]))
+    assert lens.paused and lens.get_output(T0 + 1)["n_samples"] == 1
+    lens.follow(5)
+    lens.add_frame(T0 + 2, lens.pick(T0 + 2, [far]))
+    out = lens.get_output(T0 + 2)
+    assert not lens.paused and out["track_id"] == 5 and out["n_samples"] == 2
+
+
+def test_group_session_counts_a_restless_person_once():
+    out = _session(DiningGroupLens(), lambda t: {} if t % 4 > 3.4 else {SEAT: "neutral"}, 20)
+    assert out["unique_people"] == 1
+
+
+@pytest.mark.parametrize("cls", [CafeteriaMoodLens, DiningGroupLens])
+def test_session_length_is_frozen_once_it_is_done(cls):
+    lens = cls()
+    lens.handle_control("start", ts=T0)
+    for i in range(20):
+        lens.add_frame(T0 + i / 10, [make_face(1)])
+    lens.handle_control("stop", ts=T0 + 2)
+    assert lens.get_output(T0 + 2)["elapsed"] == 2.0
+    lens.add_frame(T0 + 9, [make_face(1)])
+    assert lens.get_output(T0 + 9)["elapsed"] == 2.0
+    lens.handle_control("start", ts=T0 + 20)             # a new session has its own clock
+    lens.add_frame(T0 + 21, [make_face(1)])
+    assert lens.get_output(T0 + 21)["elapsed"] == 1.0

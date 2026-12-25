@@ -92,6 +92,14 @@ export default {
     return {
       isBusy: (o) => o.state === 'running',
 
+      /* The server fixes the person at Start. Select the same one here, also
+         after the selection was changed in another view or timed out. */
+      sync(o) {
+        if (o.state !== 'running' || o.track_id === ctx.focus.selectedId) return;
+        const face = ctx.faces.find((f) => f.track_id === o.track_id);
+        if (face) ctx.focus.select(face);
+      },
+
       update(o) {
         let state = o.state || 'idle';
         if (resetting) {
@@ -109,7 +117,7 @@ export default {
           showStop: running,
         });
 
-        const who = ctx.focus.selectedId ?? '?';
+        const who = (running ? o.track_id : ctx.focus.selectedId) ?? '?';
         setText(refs.focusInfo,
           running ? `Tracking Person ${who} · locked`
             : ctx.focus.active ? `Focus: Person ${who} · click another face to change`
@@ -121,7 +129,7 @@ export default {
           const lost = Number(o.pause_seconds) || 0;
           const left = Math.max(0, (Number(o.focus_timeout) || 10) - lost);
           setText(refs.pauseSub,
-            `Person ${who} lost ${lost.toFixed(1)}s ago · session auto-ends in ${left.toFixed(1)}s`);
+            `Person ${who} out of view for ${lost.toFixed(1)}s · click a face to continue with it · ends in ${left.toFixed(1)}s`);
         }
 
         const idle = state === 'idle';

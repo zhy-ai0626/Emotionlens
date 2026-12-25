@@ -278,8 +278,8 @@ class NeutralCalibrator:
         """Keep `person` pointing at its track; False = the person is gone.
 
         person: {"id", "bbox" and "seen" (last real sighting), "max_id"}.
-        Detection gaps give the same person a new track ID, so a track that
-        overlaps the last position within NEUTRAL_CALIB_REJOIN_S takes over —
+        The tracker normally gives a returning face its old ID. Should the
+        person still get a new one, a track that overlaps the last position within NEUTRAL_CALIB_REJOIN_S takes over —
         but only one created after the last sighting (id > max_id): a face that
         was visible next to the person is known to be someone else."""
         if person["id"] not in tracks and person["bbox"] is not None \
@@ -520,15 +520,15 @@ class EngineFER:
     def process_frame(self, frame, tracker, model_key=None, neutral_calibrator=None,
                       use_tta=None, ts=None):
         """Detect + classify + track + optional neutral calibration.
-        ts: the frame's time, needed by the calibrator (default: now)."""
+        ts: the frame's time, needed by tracker and calibrator (default: now)."""
+        now = time.time() if ts is None else ts
         rects, logits_list = self.detect_and_classify(
             frame, model_key, use_tta=use_tta, return_logits=True
         )
-        tracks = tracker.update_logits(rects, logits_list)
+        tracks = tracker.update_logits(rects, logits_list, now=now)
         if neutral_calibrator is not None:
             neutral_calibrator.step(
-                {tid: (bbox, tracker.reading(tid)[1]) for tid, bbox, _ in tracks},
-                time.time() if ts is None else ts)
+                {tid: (bbox, tracker.reading(tid)[1]) for tid, bbox, _ in tracks}, now)
 
         temperature = self.webcam_t.get(model_key or self.default_key, 1.0)
         uncertain_below = UNCERTAIN_CONF_THRESH if temperature > 1 else UNCERTAIN_CONF_THRESH_PLAIN

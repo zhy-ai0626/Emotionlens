@@ -99,11 +99,12 @@ LENS_CLASSES = {
     "m6": DiningGroupLens,
     "m7": ModelCompareLens,
 }
-# Lenses that follow one person: when a face is focused they only see it.
-# (m1 sees nothing at all without a focus — the client picks one at Start.)
-_FOCUSED_LENSES = ("m1", "m4", "m5")
-# Lenses that record a session: the neutral baseline must not change while one
-# of them runs, or a single result would mix two scales.
+# Recordings of one person. They get the selected face at Start and keep it
+# (follow/pick), whatever is selected in another view meanwhile.
+_PERSON_LENSES = ("m1", "m4")
+# Lenses that record a session. They keep recording while another view is open,
+# and the neutral baseline must not change while one of them runs, or a single
+# result would mix two scales.
 _RECORDING_LENSES = ("m1", "m4", "m6")
 
 
@@ -190,6 +191,10 @@ async def websocket_endpoint(websocket: WebSocket):
             calib_sent = state
             await websocket.send_json({"type": "neutral_calib", **state})
 
+    def recording():
+        """Recordings a lost connection would discard, also in hidden views."""
+        return [m for m in _RECORDING_LENSES if lenses[m].state in ("running", "generating")]
+
     async def send_snapshot():
         # No more frames will arrive to deliver the final report or acknowledge
         # a reset. Do not feed the last face through the lens again.
@@ -198,7 +203,8 @@ async def websocket_endpoint(websocket: WebSocket):
         if current_mode in ("m1", "m3", "m4", "m6"):
             mode_out = lenses[current_mode].get_output(time.time())
         await websocket.send_json({"type": "snapshot", "mode": current_mode,
-                                   "mode_output": deltas.encode(current_mode, mode_out)})
+                                   "mode_output": deltas.encode(current_mode, mode_out),
+                                   "recording": recording()})
 
     async def enqueue_frame(jpeg: bytes, client_ts):
         """Keep only the newest frame. Every frame the client sent gets
@@ -223,9 +229,26 @@ async def websocket_endpoint(websocket: WebSocket):
             except (WebSocketDisconnect, RuntimeError, OSError):
                 pass  # the user may have closed the tab while waiting for advice
 
+    def feed(lens, ts, faces):
+        """Give a lens the faces it works on and return its mode_output."""
+        if lens.id in _PERSON_LENSES:
+            lens.add_frame(ts, lens.pick(ts, faces))
+        elif lens.id == "m5" and focus_track_id is not None:
+            # Missing focused person → empty list (never substitute a bystander).
+            lens.add_frame(ts, [f for f in faces if f["track_id"] == focus_track_id])
+        else:
+            lens.add_frame(ts, faces)
+        out = lens.get_output(ts)
+        if lens.claim_finalize():              # e.g. m4 timer ran out → LLM call
+            asyncio.create_task(finish_and_notify(lens))
+        return out
+
     async def run_lens(mode, ts, img, faces, frame_revision):
-        """Feed the active lens and return its mode_output."""
+        """Feed the lenses and return the active one's mode_output."""
         nonlocal focus_track_id
+        for other in _RECORDING_LENSES:        # recordings behind another view
+            if other != mode and lenses[other].state == "running":
+                feed(lenses[other], ts, faces)
         lens = lenses.get(mode)
         if lens is None:                       # m0 · Live: no lens
             return {}
@@ -242,18 +265,7 @@ async def websocket_endpoint(websocket: WebSocket):
                 focus_track_id = None
             return lens.get_output(ts)
 
-        if mode in _FOCUSED_LENSES and focus_track_id is not None:
-            # Missing focused person → empty list (never substitute a
-            # bystander); m1 pauses its timer on an empty list.
-            lens.add_frame(ts, [f for f in faces if f["track_id"] == focus_track_id])
-        elif mode == "m1":
-            lens.add_frame(ts, [])
-        else:
-            lens.add_frame(ts, faces)
-        out = lens.get_output(ts)
-        if lens.claim_finalize():              # e.g. m4 timer ran out → LLM call
-            asyncio.create_task(finish_and_notify(lens))
-        return out
+        return feed(lens, ts, faces)
 
     async def process_one(ts, client_ts, jpeg, mode, frame_revision):
         if frame_revision != revision:
@@ -272,6 +284,7 @@ async def websocket_endpoint(websocket: WebSocket):
             "type": "result", "ts": client_ts, "server_ts": ts,
             "faces": faces, "mode": mode, "model_key": active_key,
             "mode_output": deltas.encode(mode, mode_out),
+            "recording": recording(),
             "frame_width": w, "frame_height": h,
         }
 
@@ -323,6 +336,8 @@ async def websocket_endpoint(websocket: WebSocket):
                         await send_calib()
                     revision += 1
                     lens.handle_control(data.get("action", ""), data.get("duration"))
+                    if lens.id in _PERSON_LENSES and data.get("action") == "start":
+                        lens.follow(focus_track_id)
 
                     if camera_off:
                         await send_snapshot()
@@ -385,6 +400,11 @@ async def websocket_endpoint(websocket: WebSocket):
                     focus_track_id = int(tid) if tid is not None else None
                 except (TypeError, ValueError):
                     focus_track_id = None
+                if current_mode == "m4":
+                    lenses["m4"].follow(focus_track_id)
+                # A paused recording goes on with the face clicked in its view.
+                if current_mode == "m1" and lenses["m1"].paused and focus_track_id is not None:
+                    lenses["m1"].follow(focus_track_id)
 
             elif kind == "set_compare_personalized":
                 key = data.get("key", "user1")

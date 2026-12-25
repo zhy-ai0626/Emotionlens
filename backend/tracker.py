@@ -5,7 +5,9 @@ One FaceTracker belongs to one WebSocket connection (see server.py).
 """
 import numpy as np
 
-from backend.config import EMA_GAMMA, TRACK_IOU_THRESH, TRACK_MAX_MISS, TRACK_MIN_HITS
+from backend.config import (
+    EMA_GAMMA, TRACK_IOU_THRESH, TRACK_MAX_MISS, TRACK_MIN_HITS, TRACK_REJOIN_S,
+)
 
 
 def iou(a, b):
@@ -33,11 +35,15 @@ class FaceTracker:
     * A track is reported only after TRACK_MIN_HITS consecutive matches.
     * Box and logits/probabilities are EMA-smoothed (weight EMA_GAMMA on newest).
     * A track survives TRACK_MAX_MISS unmatched frames, then is dropped.
-    * IDs are never reused within one tracker.
+    * A new face that appears where a confirmed one was last seen, at most
+      TRACK_REJOIN_S ago, is the same person coming back and gets the old ID;
+      its smoothing starts afresh. Needs the frame time (`now`).
+    * Otherwise IDs are never reused within one tracker.
     """
 
     def __init__(self, start_id: int = 1):
         self._tracks = []
+        self._lost = []            # dropped tracks that may still come back
         self._next_id = start_id
 
     @property
@@ -46,6 +52,7 @@ class FaceTracker:
 
     def reset(self):
         self._tracks = []
+        self._lost = []
 
     def reading(self, track_id):
         """(smoothed logits, newest logits or None if unmatched this frame) of
@@ -55,7 +62,19 @@ class FaceTracker:
                 return t['logits'], (t['raw'] if t['miss'] == 0 else None)
         return None
 
-    def _step(self, raw_rects, raw_vecs, is_logits: bool):
+    def _returning_id(self, rect):
+        """ID of the lost person who was last seen where `rect` appeared."""
+        best_v, best = TRACK_IOU_THRESH, None
+        for t in self._lost:
+            v = iou(t['ri'], rect)
+            if v > best_v:
+                best_v, best = v, t
+        if best is None:
+            return None
+        self._lost.remove(best)
+        return best['id']
+
+    def _step(self, raw_rects, raw_vecs, is_logits: bool, now=None):
         a = EMA_GAMMA
         used_det, used_trk = set(), set()
 
@@ -85,8 +104,9 @@ class FaceTracker:
                     t['probs'] = a * vec + (1 - a) * t['probs']
                 t['hits'] += 1
                 t['miss'] = 0
+                t['seen'] = now
                 if t['hits'] >= TRACK_MIN_HITS:
-                    t['ok'] = True
+                    t['ok'] = t['known'] = True
 
         surviving = []
         for ti, t in enumerate(self._tracks):
@@ -95,30 +115,39 @@ class FaceTracker:
                 t['miss'] += 1
             if t['miss'] <= TRACK_MAX_MISS:
                 surviving.append(t)
+            elif t['known'] and t['seen'] is not None:
+                self._lost.append(t)
         self._tracks = surviving
+        self._lost = [t for t in self._lost
+                      if now is not None and now - t['seen'] <= TRACK_REJOIN_S]
 
         for di, r in enumerate(raw_rects):
             if di not in used_det:
                 vec = np.asarray(raw_vecs[di], dtype=np.float32).copy()
+                old_id = self._returning_id(r)
                 self._tracks.append({
-                    'id': self._next_id,
+                    'id': self._next_id if old_id is None else old_id,
                     'rf': [float(v) for v in r],
                     'ri': list(r),
                     'logits': vec if is_logits else None,
                     'raw': vec if is_logits else None,
                     'probs': _softmax(vec) if is_logits else vec,
                     'hits': 1, 'miss': 0, 'ok': False,
+                    'known': old_id is not None,      # has been shown at some time
+                    'seen': now,
                 })
-                self._next_id += 1
+                if old_id is None:
+                    self._next_id += 1
 
         return [(t['id'], t['ri'], t['probs'])
                 for t in self._tracks if t['ok'] and t['miss'] <= TRACK_MAX_MISS]
 
-    def update(self, raw_rects, raw_probs_list):
-        """raw_rects: [(x, y, w, h)]; raw_probs_list: [np.ndarray(7)].
+    def update(self, raw_rects, raw_probs_list, now=None):
+        """raw_rects: [(x, y, w, h)]; raw_probs_list: [np.ndarray(7)];
+        now: the frame's time in seconds (without it nobody gets an ID back).
         Returns [(track_id, (x, y, w, h), probs)] for confirmed tracks."""
-        return self._step(raw_rects, raw_probs_list, is_logits=False)
+        return self._step(raw_rects, raw_probs_list, is_logits=False, now=now)
 
-    def update_logits(self, raw_rects, raw_logits_list):
+    def update_logits(self, raw_rects, raw_logits_list, now=None):
         """EMA-smooth calibrated logits, returning normalized softmax probs."""
-        return self._step(raw_rects, raw_logits_list, is_logits=True)
+        return self._step(raw_rects, raw_logits_list, is_logits=True, now=now)
