@@ -1,7 +1,7 @@
 """Few-Shot Personalization: fine-tune the generic model on a target subject.
 
 Backbone-agnostic (works for resnet18, efficientnet_b0/b2, convnext_tiny, vgg16,
-and timm:*), uses burst-grouped stratified split, L2-SP regularization against
+and timm:*), uses a stratified split that never cuts through a capture burst, L2-SP regularization against
 the generic starting point, webcam augmentation, frozen-BN eval preservation, and
 safe calibration temperature clamping.
 """
@@ -37,25 +37,50 @@ for _cand in (PROJECT_ROOT.parent, PROJECT_ROOT):
 from shared.models import freeze_backbone_keep_top, set_frozen_bn_eval  # noqa: E402
 
 
+# Frames of one key press are at most this far apart; the timestamps of the first
+# 1203 photos are whole seconds, so 2 here can be just under 3 in reality.
+BURST_GAP_SECONDS = 2.0
+
+
 def burst_ids(df: pd.DataFrame) -> pd.Series:
-    """Group frames into capture bursts: same session folder, same label,
-    consecutive frame numbers (e.g. 0004/0005/0006)."""
-    parts = df["filepath"].str.replace("\\", "/", regex=False).str.split("/")
-    session = parts.str[-2]
-    frame_no = parts.str[-1].str.extract(r"(\d+)")[0].astype(float)
-    order = pd.DataFrame({"s": session, "n": frame_no, "y": df["final_label"]},
-                         index=df.index).sort_values(["s", "n"])
-    new = (order["s"] != order["s"].shift()) | (order["y"] != order["y"].shift()) \
-        | (order["n"] - order["n"].shift() != 1)
+    """Number the capture bursts: groups of near-identical frames.
+
+    A new burst starts with another session folder, another instructed emotion
+    (capture_label, not the reviewed label: reviewers may label frames of one
+    burst differently) or a pause of more than BURST_GAP_SECONDS. Frames with the
+    same burst_id (capture.py writes one per key press or clip) always stay
+    together; another burst_id alone is not enough, because two quick presses for
+    the same emotion look alike too. Rows without a timestamp fall back to
+    consecutive frame numbers.
+    """
+    path = df["filepath"].astype(str).str.replace("\\", "/", regex=False).str.rsplit("/", n=1)
+    info = df.reindex(columns=["burst_id", "capture_label", "timestamp"])
+    label = info["capture_label"] if "capture_label" in df.columns else df["final_label"]
+    order = pd.DataFrame({
+        "folder": path.str[0],
+        "n": path.str[-1].str.extract(r"(\d+)")[0].astype(float),
+        "id": info["burst_id"].fillna("").astype(str),
+        "label": label.fillna("").astype(str),
+        "t": pd.to_datetime(info["timestamp"], format="ISO8601"),
+    }, index=df.index).sort_values(["folder", "n"])
+    prev = order.shift()
+    pause = (order["t"] - prev["t"]).dt.total_seconds()
+    same_id = (order["id"] != "") & (order["id"] == prev["id"])
+    # NaN pause = no timestamp on one of the two rows
+    apart = (pause.abs() > BURST_GAP_SECONDS).where(
+        pause.notna(), (order["n"] - prev["n"] != 1) | (order["id"] != prev["id"].fillna("")))
+    new = (order["folder"] != prev["folder"]) | (~same_id & ((order["label"] != prev["label"]) | apart))
     return new.cumsum().reindex(df.index)
 
 
 def _stratified_split(df: pd.DataFrame, eval_frac: float, seed: int):
-    """Per class, hold out ~eval_frac of the frames, taking whole bursts."""
+    """Hold out ~eval_frac of every class, in whole bursts. A burst with several
+    labels counts for its most common one, so it cannot end up on both sides."""
     rng = np.random.default_rng(seed)
     bursts = burst_ids(df)
+    main_label = bursts.map(df["final_label"].groupby(bursts).agg(lambda s: s.mode().iloc[0]))
     ft_idx, ev_idx = [], []
-    for _, grp in df.groupby("final_label"):
+    for _, grp in df.groupby(main_label):
         groups = bursts.loc[grp.index].unique()
         rng.shuffle(groups)
         target = max(1, int(round(len(grp) * eval_frac)))
@@ -69,6 +94,19 @@ def _stratified_split(df: pd.DataFrame, eval_frac: float, seed: int):
             else:
                 ft_idx.extend(idx)
     return df.loc[ft_idx].reset_index(drop=True), df.loc[ev_idx].reset_index(drop=True)
+
+
+def generic_saw_target(ckpt: dict, target: str) -> bool | None:
+    """Was the person among the training or validation people of the generic
+    checkpoint? Then its score on their held-out photos, and the personalized one
+    built on it, are too good. None = the checkpoint does not say, or it was
+    distilled from teachers that may know the person."""
+    split = ckpt.get("self_subjects")
+    if split and target in [*split["train"], *split["val"]]:
+        return True
+    if not split or ckpt.get("teachers"):
+        return None
+    return False
 
 
 def _pick_device(name):
@@ -127,6 +165,11 @@ def main():
     df = df[df["reviewed"].astype(str).str.lower() == "true"]
     df = df[df["final_label"].isin(CLASSES)]
     demo_mode = args.target == "all"
+    saw_target = generic_saw_target(ckpt, args.target)
+    if not demo_mode and saw_target is not False:
+        print(f"NOTE: {args.ckpt} {'was trained or selected' if saw_target else 'may have been trained'} with "
+              f"photos of {args.target}, so the scores below do not show how well this works for a new "
+              f"person. For that, start from their LOSO fold: --ckpt .../loso/fold_{args.target}/best.pt")
     if not demo_mode:
         df = df[df["subject"] == args.target].copy()
         if df.empty:
@@ -247,6 +290,8 @@ def main():
     if not demo_mode:
         save_dict["generic_acc"] = float(generic["acc"])
         save_dict["personalized_acc"] = float(personalized["acc"])
+        save_dict["generic_saw_target"] = saw_target
+        save_dict["ft_eval_files"] = ev_df["filepath"].tolist()
     torch.save(save_dict, out_pt)
     print(f"\nsaved: {out_pt}")
 
@@ -256,8 +301,10 @@ def main():
     report = {
         "target": args.target,
         "backbone": backbone,
+        "generic_saw_target": saw_target,
         "ft_train_n": int(len(ft_df)),
         "ft_eval_n": int(len(ev_df)),
+        "ft_eval_bursts": int(burst_ids(ev_df).nunique()),
         "ft_epochs": args.epochs,
         "lr": args.lr,
         "calibration": base_calib,

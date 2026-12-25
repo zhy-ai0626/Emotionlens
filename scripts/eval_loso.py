@@ -1,4 +1,4 @@
-"""Evaluate checkpoints or 6-fold LOSO models on all self-captured subjects.
+"""Evaluate checkpoints or LOSO models on all self-captured subjects.
 
 Matches the exact serving preprocessing, crop/alignment rule, and calibration:
   * yunet_align5_224 -> YuNetDetector + align_face_5pt
@@ -60,15 +60,42 @@ def to_3class(idx: int) -> int:
 
 
 def webcam_frame(path: Path) -> np.ndarray:
+    """The photo as the app would receive it. capture.py saves full camera frames
+    as frame_NNNN.jpg since 2026-12: those are only scaled like the browser does
+    (short side at most 480, captureSize in frontend/js/camera.js). The older
+    photos are face crops and are placed in an empty frame."""
     img = cv2.imread(str(path))
     if img is None:
         raise FileNotFoundError(f"Could not read image: {path}")
+    if is_full_frame(path):
+        h, w = img.shape[:2]
+        s = min(1.0, 480 / min(h, w))
+        return cv2.resize(img, (round(w * s), round(h * s)))
     frame = np.full((480, 640, 3), 200, np.uint8)
     h, w = img.shape[:2]
     s = min(320 / h, 320 / w)
     f = cv2.resize(img, (int(w * s), int(h * s)))
     frame[80:80 + f.shape[0], 160:160 + f.shape[1]] = f
     return frame
+
+
+def is_full_frame(path) -> bool:
+    return Path(path).name.startswith("frame_")
+
+
+def mtcnn_face(boxes, probs, path) -> list[float]:
+    """The participant's box. In a full frame the largest face, as for YuNet: a
+    sharper face in the background may score higher. The old face crops keep the
+    most confident box, which the published v1 and v2 numbers were made with."""
+    boxes = np.asarray(boxes)
+    if is_full_frame(path):
+        return boxes[int(np.argmax((boxes[:, 2] - boxes[:, 0]) * (boxes[:, 3] - boxes[:, 1])))].tolist()
+    return boxes[int(np.argmax(probs))].tolist()
+
+
+def largest_face(dets: list[dict]) -> dict | None:
+    """The participant, not somebody in the background (same rule as face_crop.py)."""
+    return max(dets, key=lambda d: d["bbox"][2] * d["bbox"][3]) if dets else None
 
 
 def macro_f1(y, p) -> float:
@@ -120,13 +147,13 @@ def _prepare_samples(df: pd.DataFrame, use_mtcnn: bool = True) -> list[dict]:
         if mtcnn is not None:
             boxes, probs = mtcnn.detect(Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)))
             if boxes is not None:
-                m_box = boxes[int(np.argmax(probs))].tolist()
+                m_box = mtcnn_face(boxes, probs, r["filepath"])
         samples.append({
             "subject": r["subject"],
             "burst": r["burst"],
             "y": EMO_CLASSES.index(r["final_label"]),
             "frame": frame,
-            "yunet": y_det[0] if y_det else None,
+            "yunet": largest_face(y_det),
             "mtcnn_box": m_box,
         })
     return samples
@@ -255,7 +282,10 @@ def mean_sd_ci(values) -> dict:
     if n < 2:
         return {"mean": float(v.mean()), "sd": None, "ci95": None, "n": n}
     t975 = {1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571, 6: 2.447, 7: 2.365,
-            8: 2.306, 9: 2.262}.get(n - 1, 2.0)
+            8: 2.306, 9: 2.262, 10: 2.228, 11: 2.201, 12: 2.179, 13: 2.160, 14: 2.145,
+            15: 2.131, 16: 2.120, 17: 2.110, 18: 2.101, 19: 2.093, 20: 2.086, 21: 2.080,
+            22: 2.074, 23: 2.069, 24: 2.064, 25: 2.060, 26: 2.056, 27: 2.052, 28: 2.048,
+            29: 2.045}.get(n - 1, 2.04)
     half = t975 * v.std(ddof=1) / np.sqrt(n)
     return {"mean": float(v.mean()), "sd": float(v.std(ddof=1)),
             "ci95": [float(v.mean() - half), float(v.mean() + half)], "n": n}
@@ -305,6 +335,15 @@ def confidence_report(y: np.ndarray, probs: np.ndarray, subjects: np.ndarray, t_
                         "acc_below": float(np.average(ok[low], weights=w[low])) if low.any() else None,
                         "acc_above": float(np.average(ok[~low], weights=w[~low])) if (~low).any() else None}
     return out
+
+
+def reference_roles(ckpt: dict, people: list[str], locked: dict) -> dict[str, str]:
+    """train, val or test: what each person was to the reference model. Newer
+    checkpoints say so themselves, older ones had the locked split. Anybody in
+    neither was recorded later: unseen."""
+    split = ckpt.get("self_subjects")
+    role = {s: name for name, who in split.items() for s in who} if split else locked
+    return {s: role.get(s, "unseen") for s in people}
 
 
 def _run_loso(loso_dir: Path, samples, y, subjects, bursts, dev, tta, reference: Path | None) -> dict:
@@ -361,11 +400,12 @@ def _run_loso(loso_dir: Path, samples, y, subjects, bursts, dev, tta, reference:
             diffs[f"{k}: our training minus public weights"] = paired(
                 rows, found, lambda r: r["training_pipeline"][k]["trained"] - r["training_pipeline"][k]["public_weights"])
     if ref is not None:
-        # The reference has the locked split: only its training people were memorised.
-        role = json.loads((ROOT / "training" / "self_subject_split.json").read_text())
-        for s in found:
-            rows[s]["reference"]["role"] = role.get(s, "train")
-        for name in ("train", "val", "test"):
+        # Only its training people were memorised.
+        locked = json.loads((ROOT / "training" / "self_subject_split.json").read_text())
+        ckpt = torch.load(reference, map_location="cpu", weights_only=True)
+        for s, role in reference_roles(ckpt, found, locked).items():
+            rows[s]["reference"]["role"] = role
+        for name in ("train", "val", "test", "unseen"):
             who = [s for s in found if rows[s]["reference"]["role"] == name]
             if who:
                 for k in ("acc", "macro_f1"):

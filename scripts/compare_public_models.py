@@ -5,9 +5,11 @@
     python scripts/compare_public_models.py --collect DIR --loso-dir DIR   # rebuild the predictions
 
 The first two need neither the photos nor any weights: every model's
-probabilities are stored in final_outputs/public_models/predictions.npz, in the
-photo order of training/prelabels.csv. --collect needs the photos, our weights,
-the six LOSO folds and the .npz files of scripts/bench_public_models.py.
+probabilities are stored in final_outputs/public_models/predictions.npz, for the
+photos, labels and capture bursts in photos.csv next to it. That list is a
+snapshot: photos added to training/prelabels.csv later do not change a finished
+comparison. --collect takes a new snapshot; it needs the photos, our weights, one
+LOSO fold per person and the .npz files of scripts/bench_public_models.py.
 
 How to read the numbers
   * user1 is the person of interest, the other five check that a model does not
@@ -32,6 +34,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import torch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts"), str(ROOT / "training" / "training")]
@@ -45,7 +48,7 @@ from eval_loso import (  # noqa: E402
     macro_f1,
     mean_sd_ci,
 )
-from finetune import _stratified_split, burst_ids  # noqa: E402
+from finetune import burst_ids  # noqa: E402
 
 OUT = ROOT / "final_outputs" / "public_models"
 OWN = ("v1", "v2", "v3", "v4", "v5_b0", "v5_b2", "v6_dinov2", "v7_kd")
@@ -59,11 +62,38 @@ N_CLS = len(EMO_CLASSES)
 
 
 # ── data ────────────────────────────────────────────────────────
+SNAPSHOT_COLUMNS = ["filepath", "subject", "final_label", "burst", "held_out"]
+
+
 def load_photos() -> pd.DataFrame:
+    """The photos of the stored comparison. held_out: not used to fine-tune the
+    personalized model of that person."""
+    df = pd.read_csv(OUT / "photos.csv")
+    df["y"] = df["final_label"].map(EMO_CLASSES.index)
+    return df
+
+
+def reviewed_photos() -> pd.DataFrame:
+    """What training/prelabels.csv holds today."""
     df = pd.read_csv(ROOT / "training" / "prelabels.csv")
     df = df[(df["reviewed"].astype(str).str.lower() == "true") & df["final_label"].isin(EMO_CLASSES)]
-    df = df.reset_index(drop=True)
-    df["burst"] = burst_ids(df)
+    return df.reset_index(drop=True)
+
+
+def new_snapshot() -> pd.DataFrame:
+    """Today's photos. Unchanged photos keep the bursts of the stored comparison."""
+    df = reviewed_photos()
+    old = load_photos() if (OUT / "photos.csv").is_file() else pd.DataFrame(columns=SNAPSHOT_COLUMNS)
+    df["burst"] = old["burst"] if fingerprint(df) == fingerprint(old) else burst_ids(df)
+    before, held = set(old.loc[old["held_out"].astype(bool), "filepath"]), set()
+    for s in df["subject"].unique():
+        # finetune.py records its split since 2026-12; older models used the one in the snapshot.
+        path = ROOT / "final_outputs" / "v7_kd" / f"personalized_{s}.pt"
+        files = torch.load(path, map_location="cpu", weights_only=True).get("ft_eval_files")
+        if files is None and s not in set(old["subject"]):
+            raise SystemExit(f"{path} does not record which photos it was tested on: run finetune.py again")
+        held |= before & set(df.loc[df["subject"] == s, "filepath"]) if files is None else set(files)
+    df["held_out"] = df["filepath"].isin(held)
     df["y"] = df["final_label"].map(EMO_CLASSES.index)
     return df
 
@@ -115,6 +145,7 @@ def collect(public: Path, loso: Path, df: pd.DataFrame) -> dict:
                     info[f.stem]["raf_db_acc_alphabetical"] = round(float(np.mean(p.argmax(1) == z["raf_y"])), 4)
     out = {k: v.astype(np.float32) for k, v in out.items()}
     assert all(v.shape == (len(df), N_CLS) and np.isfinite(v).all() for v in out.values())
+    df[SNAPSHOT_COLUMNS].to_csv(OUT / "photos.csv", index=False, lineterminator="\n")
     np.savez_compressed(OUT / "predictions.npz", photos=fingerprint(df), info=json.dumps(info), **out)
     return out
 
@@ -329,9 +360,7 @@ class Comparison:
 
     def personalization(self, df, s) -> dict:
         """v7 fine-tuned on the person, on the captures it did not train on."""
-        mine = df[df["subject"] == s].reset_index(drop=True)
-        held = self.who == s
-        held &= df["filepath"].isin(_stratified_split(mine, 0.2, 42)[1]["filepath"]).to_numpy()
+        held = (self.who == s) & df["held_out"].to_numpy(dtype=bool)
         y, v7 = self.y[held], self.own["v7_kd"]
         b = [resample(confusion(y, p[held].argmax(1), self.burst[held]), self.n_boot) for p in (self.personalized, v7)]
         return {"photos": int(held.sum()), "bursts": int(len(np.unique(self.burst[held]))),
@@ -438,23 +467,27 @@ def rounded(x):
 def load_predictions(df: pd.DataFrame) -> tuple[dict, dict]:
     with np.load(OUT / "predictions.npz") as z:
         if str(z["photos"]) != fingerprint(df):
-            raise SystemExit("training/prelabels.csv changed since the predictions were made: run --collect again")
+            raise SystemExit(f"{OUT}/photos.csv is not the list the predictions were made for: "
+                             f"restore it from git or run --collect again")
         return {k: z[k] for k in z.files if "/" in k}, json.loads(str(z["info"]))
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--collect", type=Path, metavar="DIR", help="results of bench_public_models.py")
-    ap.add_argument("--loso-dir", type=Path, help="with --collect: folder with fold_user1 ... fold_user6")
+    ap.add_argument("--loso-dir", type=Path, help="with --collect: folder with one fold_userN per person")
     ap.add_argument("--write", action="store_true", help="update final_outputs/public_models/summary.json")
     ap.add_argument("--n-boot", type=int, default=2000)
     args = ap.parse_args()
-    df = load_photos()
     if args.collect:
         if not args.loso_dir:
             ap.error("--collect needs --loso-dir")
         OUT.mkdir(parents=True, exist_ok=True)
-        collect(args.collect, args.loso_dir, df)
+        collect(args.collect, args.loso_dir, new_snapshot())
+    df = load_photos()
+    today = reviewed_photos()
+    if fingerprint(today) != fingerprint(df):
+        print(f"note: this compares the {len(df)} photos of photos.csv; training/prelabels.csv now has {len(today)}")
     pred, info = load_predictions(df)
     r = rounded(Comparison(df, pred, info, args.n_boot).summary(df))
     show(r)
